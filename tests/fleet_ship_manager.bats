@@ -340,3 +340,294 @@ root_head()   { git -C "$FLEET" rev-parse HEAD 2>/dev/null; }
     [ "$status" -ne 0 ]
     [[ "$output" == *"--noprep"* ]]
 }
+
+# --- what the root is NOT carrying (TRACKER §134(a)) ---------------------------
+#
+# "nothing to commit or push" used to be the manager's whole report at a root
+# holding a hand-written document, a file tracked by hand and then edited, a
+# folder un-ignored by hand, or a DECLARED file a hand-written .gitignore hides.
+# Four shapes, and in none of them did any line name a path. Each source below
+# has the clean-root control beside it: a report that fires on a clean root, or
+# never fires at all, would pass half of these and none of both halves.
+
+@test "report CONTROL: a clean root says nothing is left behind" {
+    mk_fleet none local
+    run fleet_ship_manager --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to commit or push"* ]]
+    refute grep -qF "NOT carried" <<<"$output"
+}
+
+@test "report source 1: a file tracked by hand and then edited is named" {
+    mk_fleet none local
+    mkdir -p "$FLEET/notes"
+    echo a > "$FLEET/notes/plan.csv"
+    git -C "$FLEET" add -f notes/plan.csv
+    git -C "$FLEET" commit -q -m "by hand"
+    echo b >> "$FLEET/notes/plan.csv"
+
+    run fleet_ship_manager --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"nothing to commit or push"* ]]
+    [[ "$output" == *"1 path(s) here are NOT carried by this root"* ]]
+    [[ "$output" == *"notes/plan.csv — tracked here and changed"* ]]
+}
+
+@test "report source 2: a folder un-ignored by hand is named as git reports it" {
+    mk_fleet none local
+    mkdir -p "$FLEET/extra"
+    echo x > "$FLEET/extra/a.csv"
+    printf '!/extra/\n' >> "$FLEET/.gitignore"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    # POSITIVE CONTROL: the .gitignore edit itself was committed.
+    [[ "$output" == *"committed .gitignore"* ]]
+    [[ "$output" == *"extra/ — untracked and not ignored"* ]]
+    run git -C "$FLEET" ls-files
+    refute grep -q '^extra/' <<<"$output"
+}
+
+@test "report source 3: a document in the fleet docs folder names the key that would carry it" {
+    mk_fleet none local
+    mkdir -p "$FLEET/docs/platform"
+    echo "# Platform" > "$FLEET/docs/platform/PLATFORM.md"
+    echo "kind: Kustomization" > "$FLEET/docs/platform/kustomization.yaml"
+
+    run fleet_ship_manager --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"docs/platform/PLATFORM.md — a document in the fleet docs folder, in no commit; set fleet.carry_docs: true"* ]]
+    # Not a document, so the key would not carry it and the report does not
+    # promise that it would.
+    refute grep -qF "kustomization.yaml" <<<"$output"
+}
+
+@test "report source 4: a DECLARED file hidden by a hand-written .gitignore is named with the rule that hides it" {
+    mk_fleet none plain
+    printf '  coordination_files:\n    - RUNBOOK.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+    git -C "$FLEET" init -q -b main
+    printf '# ours\nsvc-a/\n*.md\n' > "$FLEET/.gitignore"
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    # POSITIVE CONTROL: the run committed, so silence could not explain a pass.
+    # The outcome line is matched WHOLE: as a prefix it also matched a line
+    # that went on to name RUNBOOK.md, which the commit does not hold.
+    grep -qxF "  - fleet root: committed .gitignore,manifest.fleet.config.yaml,manifest.fleet.tsv" <<<"$output"
+    [[ "$output" == *"RUNBOOK.md — set to be carried, but ignored by .gitignore:3 (rule '*.md')"* ]]
+    run git -C "$FLEET" show --name-only --format= HEAD
+    refute grep -qxF "RUNBOOK.md" <<<"$output"
+}
+
+@test "report source 4 CONTROL: a carried file its own re-include line matches is NOT read as hidden" {
+    # `git check-ignore -v` also answers for a path whose LAST matching rule is
+    # a re-include — a file git will add. Asked alone, it read a declared file
+    # as hidden by the very line that carries it. The shape that shows it: the
+    # name is declared and the .gitignore converged BEFORE the file exists, so
+    # the file arrives untracked under a .gitignore that is already current.
+    mk_fleet none local
+    printf '  coordination_files:\n    - RUNBOOK.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    grep -qxF '!/RUNBOOK.md' "$FLEET/.gitignore"
+    [ "$(_fleet_gitignore_decision "$FLEET")" = "current" ]
+
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    run fleet_ship_manager --dry-run
+    # POSITIVE CONTROL: the file is seen, and is about to be committed.
+    [[ "$output" == *"would commit RUNBOOK.md"* ]]
+    refute grep -qF "but ignored by" <<<"$output"
+}
+
+@test "report source 5: an ignored top-level file gets the step that works, a secret-shaped one its refusal" {
+    mk_fleet none local
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    echo "key" > "$FLEET/server.pem"
+    echo "TOKEN=x" > "$FLEET/.env"
+
+    run fleet_ship_manager --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"RUNBOOK.md — ignored here; add it to fleet.coordination_files"* ]]
+    [[ "$output" == *"server.pem — ignored here, and cannot be declared: the name is key-material shaped"* ]]
+    # A dotfile at a root is tool state far more often than a document.
+    refute grep -qF "      .env" <<<"$output"
+}
+
+@test "the report never lists a member or a nested repository, even where git shows them" {
+    # Under the allowlist .gitignore git hides every directory, so this has to
+    # be asked at a root with a HAND-WRITTEN .gitignore — there git reports the
+    # member and the stray clone as untracked, and only the report's own rule
+    # keeps them out.
+    mk_fleet none plain
+    git -C "$FLEET" init -q -b main
+    printf '*.log\n' > "$FLEET/.gitignore"
+    git -C "$FLEET" add -- .gitignore manifest.fleet.config.yaml manifest.fleet.tsv
+    git -C "$FLEET" commit -q -m "fleet root"
+    mkdir -p "$FLEET/other-repo" "$FLEET/plain-member"
+    git -C "$FLEET/other-repo" init -q -b main
+    echo x > "$FLEET/plain-member/a.txt"
+    printf 'true\tplain\t./plain-member\tfalse\tmain\n' >> "$FLEET/manifest.fleet.tsv"
+    git -C "$FLEET" commit -q -am "roster"
+    echo "# Notes" > "$FLEET/NOTES.md"
+
+    # Pre-state: git itself DOES show all three directories.
+    run git -C "$FLEET" ls-files --others --exclude-standard --directory
+    [[ "$output" == *"svc-a/"* && "$output" == *"other-repo/"* && "$output" == *"plain-member/"* ]]
+
+    run fleet_ship_manager --dry-run
+    # POSITIVE CONTROL: the report ran and names the stray file.
+    [[ "$output" == *"NOTES.md — untracked and not ignored"* ]]
+    refute grep -qF "svc-a" <<<"$(sed -n '/NOT carried/,$p' <<<"$output")"
+    refute grep -qF "other-repo" <<<"$output"
+    refute grep -qF "plain-member" <<<"$output"
+}
+
+@test "the report does not list a plain ignored directory at an allowlist root" {
+    mk_fleet none local
+    mkdir -p "$FLEET/scratch-dir"
+    echo x > "$FLEET/scratch-dir/a.txt"
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    run fleet_ship_manager --dry-run
+    # POSITIVE CONTROL: the report did run.
+    [[ "$output" == *"RUNBOOK.md — ignored here"* ]]
+    refute grep -qF "scratch-dir" <<<"$output"
+}
+
+@test "the report is capped per source, and says how many it left out" {
+    mk_fleet none local
+    local n
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do echo x > "$FLEET/note-$n.txt"; done
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"note-10.txt — ignored here"* ]]
+    refute grep -qF "note-11.txt" <<<"$output"
+    [[ "$output" == *"(and 2 more ignored files at the root)"* ]]
+}
+
+@test "the cap holds for the docs folder too, where a real root has the most files" {
+    mk_fleet none local
+    local n
+    mkdir -p "$FLEET/docs"
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12 13; do echo x > "$FLEET/docs/page-$n.md"; done
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"docs/page-10.md — a document in the fleet docs folder"* ]]
+    refute grep -qF "docs/page-11.md" <<<"$output"
+    [[ "$output" == *"(and 3 more files under docs/)"* ]]
+}
+
+@test "the apply ends on the same report, and a stray file does not change the exit status" {
+    mk_fleet none local
+    edit_config
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"committed manifest.fleet.config.yaml"* ]]
+    [[ "$output" == *"RUNBOOK.md — ignored here"* ]]
+    [[ "$output" == *"Fleet manager complete."* ]]
+}
+
+@test "the apply's own nothing-to-do line carries the report too" {
+    mk_fleet none local
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Fleet root: nothing to commit or push."* ]]
+    [[ "$output" == *"RUNBOOK.md — ignored here"* ]]
+}
+
+@test "the fleet release's own preview names what the bump commit would carry, and what it leaves" {
+    mk_fleet semver local
+    echo "1.2.3" > "$FLEET/FLEET_VERSION"
+    git -C "$FLEET" add -f -- FLEET_VERSION
+    git -C "$FLEET" commit -q -m "v1.2.3"
+    export MANIFEST_CLI_FLEET_VERSION="1.2.3" MANIFEST_CLI_FLEET_VERSIONING="semver"
+    edit_config
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+
+    run _fleet_root_release patch preview true 1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would bump fleet version 1.2.3 → 1.2.4"* ]]
+    [[ "$output" == *"that commit would also carry 1 other file(s):"* ]]
+    [[ "$output" == *"      manifest.fleet.config.yaml"* ]]
+    [[ "$output" == *"RUNBOOK.md — ignored here"* ]]
+    unset MANIFEST_CLI_FLEET_VERSION MANIFEST_CLI_FLEET_VERSIONING
+}
+
+# --- the preview and the apply are one answer (TRACKER §134(b)) -----------------
+
+@test "(b1) the preview refuses where the apply refuses: a hand-staged stray file as the only pending change" {
+    # The preview's nothing-to-do return sat above the block that prints
+    # refusals, so this root previewed as "nothing to commit or push" and then
+    # exited 1 on -y.
+    mk_fleet none local
+    echo x > "$FLEET/stray.txt"
+    git -C "$FLEET" add -f stray.txt
+
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"'-y' would REFUSE before any commit"* ]]
+    [[ "$output" == *"stray.txt"* ]]
+    refute grep -qF "nothing to commit or push" <<<"$output"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED"* ]]
+}
+
+@test "(b2) a newly declared file is in the preview, the subject, the outcome line and the commit" {
+    # The plan asked `git add --dry-run` against the .gitignore ON DISK, which
+    # still ignored the file; the apply rewrote the .gitignore first and staged
+    # second. So exactly the first commit of each declared file — the one that
+    # first publishes it — was announced by nothing.
+    mk_fleet none local
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    printf '  coordination_files:\n    - RUNBOOK.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+
+    run fleet_ship_manager --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would commit manifest.fleet.config.yaml,RUNBOOK.md,.gitignore"* ]]
+    local previewed="manifest.fleet.config.yaml RUNBOOK.md .gitignore"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"committed manifest.fleet.config.yaml,RUNBOOK.md,.gitignore"* ]]
+    run git -C "$FLEET" log -1 --pretty=%s
+    [ "$output" = "chore(fleet): update manifest.fleet.config.yaml,RUNBOOK.md,.gitignore" ]
+    # The preview's list IS the commit's list.
+    run git -C "$FLEET" show --name-only --format= HEAD
+    [ "$(sort <<<"$output")" = "$(tr ' ' '\n' <<<"$previewed" | sort)" ]
+}
+
+@test "(b2) the plan is held to the commit under a hand-written .gitignore too: nothing is forced that the stager cannot add" {
+    # The other direction of (b2). A predictor that ALWAYS forced would name a
+    # declared file that a hand-written .gitignore hides, in the preview, the
+    # subject and the outcome line, while the stager's plain add left it out.
+    mk_fleet none plain
+    printf '  coordination_files:\n    - RUNBOOK.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+    git -C "$FLEET" init -q -b main
+    printf '# ours\nsvc-a/\n*.md\n' > "$FLEET/.gitignore"
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+
+    run fleet_ship_manager --dry-run
+    grep -qxF "  - fleet root: would commit .gitignore,manifest.fleet.config.yaml,manifest.fleet.tsv" <<<"$output"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    run git -C "$FLEET" log -1 --pretty=%s
+    [ "$output" = "chore(fleet): update .gitignore,manifest.fleet.config.yaml,manifest.fleet.tsv" ]
+    run git -C "$FLEET" show --name-only --format= HEAD
+    [ "$(sort <<<"$output")" = "$(printf '%s\n' .gitignore manifest.fleet.config.yaml manifest.fleet.tsv | sort)" ]
+}
+
+@test "(b2) CONTROL: with the .gitignore already current, an edit to a declared file is previewed without forcing" {
+    mk_fleet none local
+    echo "# Runbook" > "$FLEET/RUNBOOK.md"
+    printf '  coordination_files:\n    - RUNBOOK.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+
+    echo more >> "$FLEET/RUNBOOK.md"
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"would commit RUNBOOK.md"* ]]
+    refute grep -qF ".gitignore" <<<"$(grep 'would commit' <<<"$output")"
+}

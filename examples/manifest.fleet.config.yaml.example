@@ -78,6 +78,21 @@ fleet:
   #   - host-ports.yaml
   #   - runbook.md
 
+  # Carry the fleet's documentation in the coordination root.
+  #
+  # With this on, the root commits the documents under docs/ (or the folder
+  # docs.fleet_root.folder names), at any depth, staged BY NAME. `manifest init
+  # fleet` writes the line into a new config; an existing root carries nothing
+  # more until its owner adds it.
+  #
+  # Documents only: .md .markdown .mdx .txt .rst .adoc .pdf .png .jpg .jpeg .gif
+  # .svg .webp. Left out, and named with the reason: any other type, a hidden
+  # file or folder, a secret-shaped name, a symlink, and anything inside a
+  # nested git repository. A commit of documents alone does not stamp a fleet
+  # version.
+  #
+  # carry_docs: true
+
 # =============================================================================
 # SERVICES / REPOSITORIES
 # =============================================================================

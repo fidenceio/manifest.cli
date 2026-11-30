@@ -561,3 +561,34 @@ fleet_run_log() {
     [[ "$output" == *"members: 1 released"* ]]
     [[ "$output" != *"✅ Fleet ship workflow complete."* ]]
 }
+
+# --- the nothing-to-release stop still says what the root leaves behind ---------
+#
+# TRACKER §134(a). This stop returns before any root surface runs, so it was the
+# one path through `ship fleet` on which a root holding uncommitted documents
+# could be told "nothing to release" and nothing else.
+
+@test "nothing to release: the stop names a path the root is not carrying, and still exits 0" {
+    write_root none
+    write_member_at_tag svca
+    echo "# Runbook" > "$SCRATCH/work/RUNBOOK.md"
+
+    run_manifest ship fleet patch -y
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nothing to release:"* ]]
+    [[ "$output" == *"path(s) here are NOT carried by this root"* ]]
+    [[ "$output" == *"RUNBOOK.md"* ]]
+    [[ "$output" == *"Fleet ship workflow complete."* ]]
+}
+
+@test "CONTROL: the same stop on a clean root says nothing about uncarried paths" {
+    write_root none
+    write_member_at_tag svca
+
+    run_manifest ship fleet patch -y
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Nothing to release:"* ]]
+    [[ "$output" != *"NOT carried"* ]]
+}

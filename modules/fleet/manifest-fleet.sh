@@ -686,6 +686,183 @@ _fleet_coordination_files() {
     fi
 }
 
+# Everything a coordination commit may stage, root-relative, one per line: the
+# coordination files above, then what `fleet.carry_docs` adds (TRACKER §134(d)).
+# The stager, the staged-set verifier, the plan and the nothing-to-do test read
+# THIS list. The .gitignore renderer does not: it re-includes the coordination
+# files by name and gives the documentation its own block, because a re-include
+# per document would have to be rewritten every time one is added.
+_fleet_carried_paths() {
+    local root="$1" path
+    local -A seen=()
+    while IFS= read -r path; do
+        [[ -n "$path" && -z "${seen[$path]+set}" ]] || continue
+        seen["$path"]=1
+        printf '%s\n' "$path"
+    done < <(
+        _fleet_coordination_files "$root"
+        if declare -F _fleet_carried_document_paths >/dev/null 2>&1; then
+            _fleet_carried_document_paths "$root"
+        fi
+    )
+}
+
+# The .gitignore block for the carried documentation, or nothing when the key
+# is off. ALLOWLIST form inside the folder: ignore everything beneath it, then
+# re-include directories and the document types, then re-ignore hidden names.
+# So git shows the operator exactly what the stager would add, and their own
+# `git add .` can stage nothing the staged-set verifier would refuse. A block
+# that only re-ignored secret shapes would let every other file through, and
+# the first one staged would abort each later coordination commit.
+#
+# The two marker lines are how the staleness test and the carry-forward both
+# recognise the block as Manifest's own (see _fleet_gitignore_normalize):
+# without that, a carrying root would read `preserved-stale` forever, and a
+# root that switched the key off would keep the subtree exposed.
+_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN='# >>> manifest carried documentation (fleet.carry_docs). Managed block: rewritten by Manifest.'
+_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END='# <<< manifest carried documentation'
+# The carried-documentation block as FILE holds it, markers included; nothing
+# when the file has none.
+_fleet_gitignore_block_of() {
+    [[ -f "$1" ]] || return 0
+    BEGIN_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" END_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" awk '
+        $0 == ENVIRON["BEGIN_MARK"] { in_block = 1 }
+        in_block { print }
+        in_block && $0 == ENVIRON["END_MARK"] { exit }
+    ' "$1"
+}
+
+# stdin with the block replaced by BLOCK ($1, which may be empty): in place
+# where one exists, appended where none does. Every other line passes through
+# untouched — this is the one write Manifest makes to a .gitignore the operator
+# has edited, and it touches only the lines between its own two markers.
+_fleet_gitignore_with_block() {
+    BLOCK="$1" BEGIN_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" END_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" awk '
+        $0 == ENVIRON["BEGIN_MARK"] { if (ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"]; in_block = 1; seen = 1; next }
+        in_block { if ($0 == ENVIRON["END_MARK"]) in_block = 0; next }
+        { print }
+        END { if (!seen && ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"] }
+    '
+}
+
+# The root .gitignore as THIS RUN will leave it, for a given decision. The plan
+# asks its questions of this text, not of the file on disk.
+_fleet_gitignore_future_text() {
+    local root="$1" decision="$2"
+    local file="$root/.gitignore"
+    case "$decision" in
+        create|empty-overwrite)
+            _fleet_render_allowlist_gitignore "$root" ;;
+        stale)
+            local -a carry=()
+            local n
+            while IFS= read -r n; do [[ -n "$n" ]] && carry+=("$n"); done \
+                < <(_fleet_gitignore_variable_include_names "$file")
+            _fleet_render_allowlist_gitignore "$root" ${carry[@]+"${carry[@]}"} ;;
+        preserved-block)
+            _fleet_gitignore_with_block "$(_fleet_render_carried_docs_block "$root")" < "$file" ;;
+        *)
+            [[ -f "$file" ]] && cat "$file" ;;
+    esac
+}
+
+# True when the .gitignore this run will commit differs from the one HEAD holds
+# ONLY inside the carried-documentation block. Such a change is bookkeeping for
+# the documents — a symlink appeared under the folder, say — and it must not
+# stamp a fleet version any more than the document edit beside it does (found
+# by the steward's second pass: adding a symlink under docs/ bumped a date
+# fleet).
+_fleet_gitignore_change_is_block_only() {
+    local root="$1" decision="$2" committed future
+    committed="$(git -C "$root" show "HEAD:./.gitignore" 2>/dev/null)" || return 1
+    future="$(_fleet_gitignore_future_text "$root" "$decision")"
+    [[ "$(_fleet_gitignore_with_block "" <<<"$committed")" == "$(_fleet_gitignore_with_block "" <<<"$future")" ]]
+}
+
+# GLOB with every letter as a two-case bracket, so a .gitignore rule matches on
+# a case-sensitive filesystem the same names the enumerator (which folds case)
+# accepts or refuses.
+_fleet_gitignore_caseless() {
+    local in="$1" out="" i ch
+    for (( i = 0; i < ${#in}; i++ )); do
+        ch="${in:i:1}"
+        if [[ "$ch" == [A-Za-z] ]]; then
+            out+="[${ch,,}${ch^^}]"
+        else
+            out+="$ch"
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# A literal path as a .gitignore pattern: glob characters and the backslash
+# escaped, and trailing spaces kept (git drops an unescaped one).
+_fleet_gitignore_escape() {
+    local s="$1" tail=""
+    s="${s//\\/\\\\}"
+    s="${s//\*/\\*}"
+    s="${s//\?/\\?}"
+    s="${s//\[/\\[}"
+    s="${s//\]/\\]}"
+    while [[ "$s" == *" " ]]; do
+        s="${s% }"
+        tail+='\ '
+    done
+    printf '%s%s' "$s" "$tail"
+}
+
+_fleet_render_carried_docs_block() {
+    local root="$1"
+    declare -F _fleet_carry_docs_enabled >/dev/null 2>&1 || return 0
+    _fleet_carry_docs_enabled "$root" || return 0
+
+    printf '%s\n' "$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN"
+    printf '!/CHANGELOG.md\n'
+
+    local folder
+    folder="$(_fleet_docs_root_folder "$root")"
+    if [[ -z "$(_fleet_docs_folder_reject_reason "$root" "$folder")" ]]; then
+        printf '!/%s/\n/%s/**\n!/%s/**/\n' "$folder" "$folder" "$folder"
+        local ext glob unstageable
+        while IFS= read -r ext; do
+            [[ -n "$ext" ]] || continue
+            printf '!/%s/**/*.%s\n' "$folder" "$(_fleet_gitignore_caseless "$ext")"
+        done < <(_fleet_docs_extensions)
+        # What the enumerator refuses although its extension is a document's:
+        # a secret shape under the extension, anything hidden, and — by exact
+        # path, because nothing about the name gives them away — each symlink
+        # and nested repository now under the folder. Without these lines git
+        # offers them to `git add .`, and one staged makes every coordination
+        # commit refuse.
+        while IFS= read -r glob; do
+            [[ -n "$glob" ]] || continue
+            printf '/%s/**/%s.*\n' "$folder" "$(_fleet_gitignore_caseless "$glob")"
+        done < <(_fleet_secret_stem_globs)
+        printf '/%s/**/.*\n' "$folder"
+        while IFS= read -r -d '' unstageable; do
+            [[ -n "$unstageable" && "$unstageable" != *$'\n'* ]] || continue
+            printf '/%s\n' "$(_fleet_gitignore_escape "$unstageable")"
+        done < <(_fleet_docs_unstageable_paths "$root" "$folder")
+    fi
+
+    if _fleet_docs_root_site_explicit "$root"; then
+        local site workflow site_file
+        site="$(_fleet_docs_root_site_folder "$root")"
+        if [[ -n "$site" ]]; then
+            # The site's own files by name, never the folder: see
+            # _fleet_docs_site_files.
+            printf '!/%s/\n/%s/**\n!/%s/**/\n' "$site" "$site" "$site"
+            while IFS= read -r site_file; do
+                [[ -n "$site_file" ]] && printf '!/%s/%s\n' "$site" "$(_fleet_gitignore_escape "$site_file")"
+            done < <(_fleet_docs_site_files)
+        fi
+        workflow="$(_fleet_docs_site_workflow_path)"
+        printf '!/.github/\n/.github/*\n!/.github/workflows/\n/.github/workflows/*\n!/%s\n' "$workflow"
+    fi
+
+    printf '%s\n' "$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END"
+}
+
 # -----------------------------------------------------------------------------
 # Function: create_fleet_gitignore (internal)
 # -----------------------------------------------------------------------------
@@ -750,6 +927,7 @@ EOF
         printf '!/%s\n' "$e"
         emitted+=("$e")
     done
+    _fleet_render_carried_docs_block "$root"
 }
 
 #   $1        destination .gitignore path
@@ -786,8 +964,13 @@ _fleet_fixed_coordination_files() {
 _fleet_gitignore_normalize() {
     local fixed_pat
     fixed_pat="$(_fleet_fixed_coordination_files | paste -sd'|' -)"
-    awk -v fixed="$fixed_pat" '
+    # The carried-documentation block is dropped whole, markers included. It
+    # is Manifest's own and is regenerated from config on every render, so two
+    # files that differ only in that block differ in nothing an operator wrote.
+    awk -v fixed="$fixed_pat" -v begin="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" -v end="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" '
         BEGIN { n = split(fixed, a, "|"); for (i = 1; i <= n; i++) keep["!/" a[i]] = 1 }
+        $0 == begin { in_block = 1; next }
+        in_block { if ($0 == end) in_block = 0; next }
         /^!\// { if (!($0 in keep)) next }
         { print }
     '
@@ -823,8 +1006,13 @@ _fleet_gitignore_variable_include_names() {
     local file="$1"
     local fixed_pat
     fixed_pat="$(_fleet_fixed_coordination_files | paste -sd'|' -)"
-    awk -v fixed="$fixed_pat" '
+    # Re-includes inside the carried-documentation block are NOT carried
+    # forward: the block is rendered from config, so carrying its lines would
+    # keep the subtree exposed after `fleet.carry_docs` is switched off.
+    awk -v fixed="$fixed_pat" -v begin="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" -v end="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" '
         BEGIN { n = split(fixed, a, "|"); for (i = 1; i <= n; i++) keep["!/" a[i]] = 1 }
+        $0 == begin { in_block = 1; next }
+        in_block { if ($0 == end) in_block = 0; next }
         /^!\// { if (!($0 in keep)) { sub(/^!\//, ""); if (!($0 in seen)) { seen[$0] = 1; print } } }
     ' "$file"
 }
@@ -879,6 +1067,15 @@ _fleet_gitignore_decision() {
         if [[ "$(_fleet_gitignore_normalize < "$gitignore_file")" \
               == "$(printf '%s\n' "$canonical" | _fleet_gitignore_normalize)" ]]; then
             echo "stale"; return 0
+        fi
+        # The operator has edited the file, so it is never regenerated. But the
+        # carried-documentation block is Manifest's own, and when it is out of
+        # date — the key was switched, or a symlink appeared under the folder —
+        # leaving it would let git offer that link to `git add .` (found by the
+        # steward's second pass). `preserved-block` rewrites the lines between
+        # the two markers and nothing else.
+        if [[ "$(_fleet_gitignore_block_of "$gitignore_file")" != "$(_fleet_render_carried_docs_block "$fleet_root" 2>/dev/null)" ]]; then
+            echo "preserved-block"; return 0
         fi
         echo "preserved-stale"; return 0
     fi
@@ -965,6 +1162,21 @@ create_fleet_gitignore() {
                 fi
             fi
             echo ".gitignore:stale-updated"; return 0
+            ;;
+        # The operator's file, with Manifest's own block out of date. Only the
+        # block is written; the announcement says so.
+        preserved-block)
+            local new_block tmp="${gitignore_file}.tmp.$$"
+            new_block="$(_fleet_render_carried_docs_block "$fleet_root")"
+            if ! _fleet_gitignore_with_block "$new_block" < "$gitignore_file" > "$tmp" 2>/dev/null \
+               || ! mv -f "$tmp" "$gitignore_file" 2>/dev/null; then
+                rm -f "$tmp" 2>/dev/null
+                return 1
+            fi
+            if declare -F log_warning >/dev/null 2>&1; then
+                log_warning "Fleet root .gitignore has local edits, so only Manifest's own carried-documentation block was updated; every other line is as you left it. Commit it with the coordination files."
+            fi
+            echo ".gitignore:block-updated"; return 0
             ;;
         # Diverged, but not provably ours. Never written — the operator's lines
         # exist BECAUSE Manifest has never rewritten this file. Say precisely
@@ -1196,6 +1408,7 @@ EOF
             # skipped a line, which is the surface-drift class §11 covers.
             .gitignore:stale-updated) echo "✓ Updated: $target_dir/.gitignore (re-include added for the configured version file; existing rules kept)" ;;
             .gitignore:preserved-stale) echo "✓ Preserved: $target_dir/.gitignore (locally edited — see the warning above for the one line to add)" ;;
+            .gitignore:block-updated) echo "✓ Updated: $target_dir/.gitignore (only Manifest's carried-documentation block; your own lines kept)" ;;
         esac
     else
         log_error "Could not write fleet-root .gitignore in $target_dir"
@@ -1422,6 +1635,7 @@ _generate_minimal_manifest() {
 fleet:
   name: "$fleet_name"
   versioning: "date"
+  carry_docs: true
 EOF
 }
 
@@ -1448,6 +1662,12 @@ fleet:
   description: "Fleet managed by Manifest CLI"
   versioning: "date"
   version_file: "FLEET_VERSION"
+  # Carry the fleet's documentation in this coordination repo: the documents
+  # under docs/ (or the folder docs.fleet_root.folder names), staged by name.
+  # Documents only — Markdown, text, PDF, images — and never a hidden or
+  # secret-shaped file. Remove the line and the root carries its coordination
+  # files alone.
+  carry_docs: true
 
 EOF
 
@@ -3501,6 +3721,380 @@ _fleet_root_write_version_file() {
     return 0
 }
 
+# True when a .gitignore decision is one that WRITES the allowlist. After such
+# a write every carried path is re-included, so a plan made beforehand has to
+# read a carried file as addable even while the file on disk still ignores it.
+_fleet_gitignore_decision_writes() {
+    case "$1" in
+        create|empty-overwrite|stale|preserved-block) return 0 ;;
+    esac
+    return 1
+}
+
+# Among the carried paths "$@", those a .gitignore BELOW the root would still
+# hide once this run has written the root's own, one per line.
+#
+# Why this cannot be asked of the root as it stands: while the root .gitignore
+# still hides the docs folder, git never reads a .gitignore inside it, so
+# `check-ignore` blames the root rule for every file beneath — including one
+# that docs/.gitignore will go on hiding after the rewrite. The first fix read
+# that answer and forced the add; the preview, the subject and the outcome
+# line then named a file the stager could not add.
+#
+# So the question is put to git with the ignore files AS THEY WILL BE: a
+# throwaway repository holding the canonical root .gitignore and a copy of each
+# .gitignore found under the documentation and site folders. Only those can
+# out-rank the root's re-includes; .git/info/exclude and the user's global
+# excludes rank below it. Built only when such a file exists, which is rare.
+# The same probe answers for a root .gitignore the operator has edited
+# (`preserved-block`): there the root file itself may hide a document, so the
+# probe runs whether or not a deeper file exists.
+#   $1 root   $2 the .gitignore decision   $3.. carried paths
+_fleet_root_hidden_by_nested_ignore() {
+    local root="$1" decision="$2"; shift 2
+    [[ $# -gt 0 ]] || return 0
+    declare -F _fleet_carry_docs_enabled >/dev/null 2>&1 || return 0
+    _fleet_carry_docs_enabled "$root" || return 0
+
+    local folder site dir nested rel
+    local -a nested_ignores=()
+    folder="$(_fleet_docs_root_folder "$root")"
+    site=""
+    _fleet_docs_root_site_explicit "$root" && site="$(_fleet_docs_root_site_folder "$root")"
+    for dir in "$folder" "$site"; do
+        [[ -n "$dir" && -d "$root/$dir" ]] || continue
+        [[ -z "$(_fleet_docs_folder_reject_reason "$root" "$dir")" ]] || continue
+        while IFS= read -r -d '' nested; do
+            nested_ignores+=("${nested#"$root"/}")
+        done < <(find "$root/$dir" -name .git -prune -o -name .gitignore -type f -print0 2>/dev/null)
+    done
+    [[ ${#nested_ignores[@]} -gt 0 || "$decision" == "preserved-block" ]] || return 0
+
+    local probe
+    probe="$(mktemp -d "${TMPDIR:-/tmp}/manifest-fleet-ignore.XXXXXX")" || return 0
+    if git init -q "$probe" >/dev/null 2>&1 \
+       && _fleet_gitignore_future_text "$root" "$decision" > "$probe/.gitignore" 2>/dev/null; then
+        for rel in "${nested_ignores[@]}"; do
+            mkdir -p "$probe/$(dirname "$rel")" 2>/dev/null
+            cp "$root/$rel" "$probe/$rel" 2>/dev/null || true
+        done
+        for rel in "$@"; do
+            git -C "$probe" check-ignore -q -- "$rel" 2>/dev/null && printf '%s\n' "$rel"
+        done
+    fi
+    rm -rf "$probe"
+    return 0
+}
+
+# The carried paths a coordination commit would newly stage, one per line.
+# ONE predictor for the manager plan, the nothing-to-do test and the release
+# preview (TRACKER §134(b2)). It used to be a plain `git add --dry-run` in three
+# copies, asked against the .gitignore ON DISK while the apply rewrites that
+# file first — so the first commit of a newly declared file was in the apply and
+# in none of the preview, the commit subject or the outcome line.
+#   $1 root   $2 the .gitignore decision for this run
+_fleet_root_pending_paths() {
+    local root="$1" decision="${2:-current}"
+    local version_name snapshot path force
+    version_name="$(_fleet_root_version_name "$root")"
+    snapshot="$(_manifest_fleet_snapshot_file)"
+    local -A documents=()
+    if declare -F _fleet_carried_document_paths >/dev/null 2>&1; then
+        while IFS= read -r path; do
+            [[ -n "$path" ]] && documents["$path"]=1
+        done < <(_fleet_carried_document_paths "$root")
+    fi
+    # On a run that rewrites the root .gitignore, what a deeper .gitignore will
+    # still hide afterwards. See the function for why it is asked this way.
+    local -A future_hidden=()
+    if _fleet_gitignore_decision_writes "$decision" && [[ ${#documents[@]} -gt 0 ]]; then
+        while IFS= read -r path; do
+            [[ -n "$path" ]] && future_hidden["$path"]=1
+        done < <(_fleet_root_hidden_by_nested_ignore "$root" "$decision" "${!documents[@]}")
+    fi
+    while IFS= read -r path; do
+        [[ -n "$path" ]] || continue
+        [[ -z "${future_hidden[$path]+set}" ]] || continue
+        if [[ ! -f "$root/$path" ]]; then
+            # A carried DOCUMENT that is tracked and gone from disk: its
+            # deletion is a change this root carries. Coordination files keep
+            # their old rule — absent means nothing to stage.
+            [[ -n "${documents[$path]+set}" ]] || continue
+            git -C "$root" ls-files --error-unmatch -- "$path" >/dev/null 2>&1 || continue
+        fi
+        force=false
+        [[ "$path" == "$version_name" || "$path" == "$snapshot" ]] && force=true
+        # On `preserved-block` only the block changes, so only what the block
+        # carries is read through it; a coordination file stays a plain add.
+        if [[ "$decision" == "preserved-block" && -z "${documents[$path]+set}" ]]; then
+            :
+        elif [[ "$force" != "true" ]] && _fleet_gitignore_decision_writes "$decision"; then
+            # Forced, because the root .gitignore that hides it now is about to
+            # be rewritten — unless git already names a DIFFERENT file as the
+            # one hiding it. (The case where the root rule masks a deeper one
+            # is future_hidden, above.)
+            force=true
+            if git -C "$root" check-ignore -q -- "$path" 2>/dev/null; then
+                local hidden_by
+                hidden_by="$(git -C "$root" check-ignore -v -- "$path" 2>/dev/null || true)"
+                [[ "${hidden_by%%:*}" == ".gitignore" ]] || force=false
+            fi
+        fi
+        if [[ "$force" == "true" ]]; then
+            git -C "$root" add -f --dry-run -- "$path" 2>/dev/null | grep -q . && printf '%s\n' "$path"
+        else
+            git -C "$root" add --dry-run -- "$path" 2>/dev/null | grep -q . && printf '%s\n' "$path"
+        fi
+    done < <(_fleet_carried_paths "$root")
+    return 0
+}
+
+# "a,b,c" for up to four names; "a,b,c and N more" beyond that. A root that
+# carries documentation can commit dozens of files at once, and a commit
+# subject is not the place to list them.
+_fleet_join_capped() {
+    local -a items=("$@")
+    local count=${#items[@]}
+    if [[ "$count" -le 4 ]]; then
+        (IFS=','; printf '%s' "${items[*]}")
+        return 0
+    fi
+    (IFS=','; printf '%s' "${items[*]:0:3}")
+    printf ' and %d more' "$((count - 3))"
+}
+
+# -----------------------------------------------------------------------------
+# What the root is NOT carrying (TRACKER §134(a))
+# -----------------------------------------------------------------------------
+# "nothing to commit or push" used to be the whole report at a root holding a
+# hand-written document, a document tracked by hand and then edited, a folder
+# un-ignored by hand, or a declared file a hand-written .gitignore hides — four
+# shapes, and in none of them did any line name a path. Every surface that
+# commits at the root now ends by naming what it leaves behind and the one step
+# that would carry it. A disclosure, never a refusal: the exit status is
+# unchanged, so a root with a deliberate stray file keeps working.
+#
+# One line per path: "<path><TAB><why, and what would carry it>". Five sources,
+# each capped; member paths and nested repositories are never listed, because
+# every member is one and none of them belongs in the root.
+#   $1 root   $2 the .gitignore decision for this run (default: decide now)
+_MANIFEST_CLI_FLEET_UNCARRIED_CAP=10
+_fleet_root_uncarried() {
+    local root="$1" decision="${2:-}"
+    _fleet_dir_is_own_git_repo "$root" || return 0
+    [[ -n "$decision" ]] || decision="$(_fleet_gitignore_decision "$root")"
+
+    local path
+    local -A carried=() members=() listed=()
+    while IFS= read -r path; do
+        [[ -n "$path" ]] && carried["$path"]=1
+    done < <(_fleet_carried_paths "$root" 2>/dev/null)
+    while IFS= read -r path; do
+        [[ -n "$path" ]] && members["$path"]=1
+    done < <(_fleet_member_relpaths "$root")
+
+    # True when PATH is a member, sits inside one, or is a git repository.
+    _fleet_uncarried_is_member() {
+        local candidate="${1%/}" member
+        [[ -n "${members[$candidate]+set}" ]] && return 0
+        for member in "${!members[@]}"; do
+            [[ "$candidate" == "$member/"* ]] && return 0
+        done
+        [[ -e "$root/$candidate/.git" ]] && return 0
+        return 1
+    }
+
+    local config_name="manifest.fleet.config.yaml"
+    local carry_on=false folder="" folder_reject=""
+    if declare -F _fleet_carry_docs_enabled >/dev/null 2>&1; then
+        _fleet_carry_docs_enabled "$root" && carry_on=true
+        folder="$(_fleet_docs_root_folder "$root")"
+        folder_reject="$(_fleet_docs_folder_reject_reason "$root" "$folder")"
+    fi
+
+    local count more
+
+    # 1. Tracked, changed, and outside what this root carries.
+    count=0; more=0
+    while IFS= read -r path; do
+        [[ -n "$path" && -z "${carried[$path]+set}" && -z "${listed[$path]+set}" ]] || continue
+        _fleet_uncarried_is_member "$path" && continue
+        listed["$path"]=1
+        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+        count=$((count + 1))
+        if [[ "$carry_on" != "true" && -n "$folder" && -z "$folder_reject" && "$path" == "$folder/"* ]]; then
+            _fleet_docs_file_check "$path"
+            if [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]]; then
+                printf '%s\t%s\n' "$path" "a tracked document in the fleet docs folder, changed; set fleet.carry_docs: true in $config_name to carry it"
+                continue
+            fi
+        fi
+        printf '%s\t%s\n' "$path" "tracked here and changed, but not a file this root carries; commit it with git yourself, or move it into a member"
+    done < <(git -C "$root" diff --name-only -z 2>/dev/null | tr '\0' '\n')
+    (( more > 0 )) && printf '%s\t%s\n' "(and $more more tracked files with changes)" ""
+
+    # When this run is about to WRITE the allowlist where none exists, "not
+    # ignored" is true for one more moment only: afterwards everything outside
+    # the allowlist is ignored. So source 2 has nothing durable to say, and
+    # source 5 reads every stray top-level file as one the allowlist will hide.
+    local allowlist_pending=false
+    case "$decision" in create|empty-overwrite) allowlist_pending=true ;; esac
+
+    # 2. Untracked, and not ignored: git shows it, the stager will not add it.
+    count=0; more=0
+    [[ "$allowlist_pending" == "true" ]] || while IFS= read -r path; do
+        [[ -n "$path" && -z "${carried[${path%/}]+set}" && -z "${listed[$path]+set}" ]] || continue
+        _fleet_uncarried_is_member "$path" && continue
+        # The docs folder gets its own, more useful, lines below.
+        [[ -n "$folder" && -z "$folder_reject" && ( "$path" == "$folder/" || "$path" == "$folder/"* ) ]] && continue
+        # git reports an untracked directory as ONE line. If the stager is
+        # about to add files beneath it, the directory is carried, not left.
+        if [[ "$path" == */ ]]; then
+            local carried_path holds_carried=false
+            for carried_path in "${!carried[@]}"; do
+                [[ "$carried_path" == "$path"* ]] && { holds_carried=true; break; }
+            done
+            [[ "$holds_carried" == "true" ]] && continue
+        fi
+        listed["$path"]=1
+        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+        count=$((count + 1))
+        printf '%s\t%s\n' "$path" "untracked and not ignored: git will show it, and this root will not commit it"
+    done < <(git -C "$root" ls-files --others --exclude-standard --directory --no-empty-directory -z 2>/dev/null | tr '\0' '\n')
+    (( more > 0 )) && printf '%s\t%s\n' "(and $more more untracked paths)" ""
+
+    # 3. The fleet documentation folder.
+    if [[ -n "$folder" && -d "$root/$folder" ]]; then
+        if [[ -n "$folder_reject" ]]; then
+            # Only worth a line when somebody asked for it to be carried.
+            [[ "$carry_on" == "true" ]] && printf '%s\t%s\n' "$folder/" "fleet.carry_docs is on, but this folder $folder_reject"
+        else
+            local file rel nested skip
+            local -a nested_repos=()
+            while IFS= read -r -d '' nested; do
+                nested_repos+=("$nested")
+            done < <(_fleet_docs_nested_repos "$root/$folder")
+            count=0; more=0
+            while IFS= read -r -d '' file; do
+                rel="${file#"$root"/}"
+                [[ -z "${listed[$rel]+set}" ]] || continue
+                skip=false
+                for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
+                    [[ "$file" == "$nested"* ]] && { skip=true; break; }
+                done
+                # A nested repository gets ONE line, below — not one per file,
+                # which would spend the whole cap on its .git internals.
+                [[ "$skip" == "true" ]] && continue
+                _fleet_docs_file_check "$rel"
+                if [[ "$carry_on" == "true" ]]; then
+                    # On: carried files are fine; say why the others are not.
+                    [[ -L "$file" ]] && _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is a symbolic link"
+                    [[ -n "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] || continue
+                    # Hidden files are tool state far more often than documents.
+                    [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is hidden"* ]] && continue
+                    listed["$rel"]=1
+                    if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+                    count=$((count + 1))
+                    printf '%s\t%s\n' "$rel" "in the carried folder, but $_MANIFEST_CLI_FLEET_NAME_CHECK_REASON"
+                else
+                    # Off: name the documents that would be carried, and that
+                    # no commit holds, with the one key that carries them.
+                    [[ -L "$file" || -n "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] && continue
+                    git -C "$root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
+                    listed["$rel"]=1
+                    if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+                    count=$((count + 1))
+                    printf '%s\t%s\n' "$rel" "a document in the fleet docs folder, in no commit; set fleet.carry_docs: true in $config_name to carry it"
+                fi
+            done < <(find "$root/$folder" \( -type f -o -type l \) -print0 2>/dev/null | LC_ALL=C sort -z)
+            (( more > 0 )) && printf '%s\t%s\n' "(and $more more files under $folder/)" ""
+            if [[ "$carry_on" == "true" ]]; then
+                for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
+                    printf '%s\t%s\n' "${nested#"$root"/}" "in the carried folder, but is a nested git repository; nothing inside it is carried"
+                done
+            fi
+        fi
+    fi
+
+    # 4. Carried by declaration, and hidden by a .gitignore this run will not
+    #    rewrite: the stager's `git add` fails on it and moves on.
+    if ! _fleet_gitignore_decision_writes "$decision"; then
+        local version_name snapshot ignored_by
+        version_name="$(_fleet_root_version_name "$root")"
+        snapshot="$(_manifest_fleet_snapshot_file)"
+        count=0; more=0
+        for path in "${!carried[@]}"; do
+            [[ -f "$root/$path" ]] || continue
+            # These two are force-added, so a rule cannot hide them.
+            [[ "$path" == "$version_name" || "$path" == "$snapshot" ]] && continue
+            # -q decides; -v only names the rule. Asked alone, -v also answers
+            # for a path whose LAST matching rule is a re-include, which is a
+            # file git will add — and that read every carried document as hidden
+            # by the very line that carries it.
+            git -C "$root" check-ignore -q -- "$path" 2>/dev/null || continue
+            ignored_by="$(git -C "$root" check-ignore -v -- "$path" 2>/dev/null)" || continue
+            [[ -n "$ignored_by" ]] || continue
+            listed["$path"]=1
+            if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+            count=$((count + 1))
+            ignored_by="${ignored_by%%$'\t'*}"
+            printf '%s\t%s\n' "$path" "set to be carried, but ignored by ${ignored_by%:*} (rule '${ignored_by##*:}'); remove that rule or the file is never committed"
+        done
+        (( more > 0 )) && printf '%s\t%s\n' "(and $more more declared files a rule hides)" ""
+    fi
+
+    # 5. Ordinary files at the top level that the root's ignore rules hide.
+    #    Not hidden names and not directories: every member is a directory, and
+    #    a dotfile at a root is tool state far more often than a document.
+    local entry name reject
+    count=0; more=0
+    for entry in "$root"/*; do
+        [[ -f "$entry" && ! -L "$entry" ]] || continue
+        name="${entry##*/}"
+        [[ -z "${carried[$name]+set}" && -z "${listed[$name]+set}" ]] || continue
+        git -C "$root" ls-files --error-unmatch -- "$name" >/dev/null 2>&1 && continue
+        if [[ "$allowlist_pending" != "true" ]]; then
+            git -C "$root" check-ignore -q -- "$name" 2>/dev/null || continue
+        fi
+        listed["$name"]=1
+        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
+        count=$((count + 1))
+        reject="$(_fleet_coordination_name_reject_reason "$name" "" "$root")"
+        if [[ -n "$reject" ]]; then
+            printf '%s\t%s\n' "$name" "ignored here, and cannot be declared: the name $reject"
+        else
+            printf '%s\t%s\n' "$name" "ignored here; add it to fleet.coordination_files in $config_name to carry it"
+        fi
+    done
+    (( more > 0 )) && printf '%s\t%s\n' "(and $more more ignored files at the root)" ""
+
+    unset -f _fleet_uncarried_is_member
+    return 0
+}
+
+# Print the report under a fleet-root heading. Silent when there is nothing to
+# say, so a clean root's output is what it always was.
+#   $1 root   $2 .gitignore decision (optional)
+_fleet_root_report_uncarried() {
+    local root="$1" decision="${2:-}"
+    local rows
+    rows="$(_fleet_root_uncarried "$root" "$decision")"
+    [[ -n "$rows" ]] || return 0
+    local total
+    total="$(grep -c . <<<"$rows")"
+    echo "  - fleet root: $total path(s) here are NOT carried by this root:"
+    local path why
+    while IFS=$'\t' read -r path why; do
+        [[ -n "$path" ]] || continue
+        if [[ -n "$why" ]]; then
+            echo "      $path — $why"
+        else
+            echo "      $path"
+        fi
+    done <<<"$rows"
+    return 0
+}
+
 # Stage ONLY the coordination files, by name; refuse the commit if ANYTHING else
 # is staged; commit with MESSAGE.
 #
@@ -3522,21 +4116,37 @@ _fleet_root_commit_coordination() {
     local -a allowlist=()
     while IFS= read -r f; do
         [[ -n "$f" ]] && allowlist+=("$f")
-    done < <(_fleet_coordination_files "$root")
+    done < <(_fleet_carried_paths "$root")
+    # What fleet.carry_docs adds. Only for these is a file gone from disk still
+    # something to stage: a deleted document is a change the root carries.
+    local -A documents=()
+    if declare -F _fleet_carried_document_paths >/dev/null 2>&1; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && documents["$f"]=1
+        done < <(_fleet_carried_document_paths "$root")
+    fi
 
     # Record what the caller already had staged BEFORE this run touches the
     # index, so the abort path below can undo exactly what this run added and
     # nothing else (TRACKER §3 — it used to run a pathspec-less `git reset`,
     # which discarded the user's entire staged set on refusal).
+    # Names from git are read NUL-separated everywhere in this function. In
+    # line output git QUOTES a name with a non-ASCII byte, a quote or a
+    # backslash, and a quoted name equals nothing on the allowlist — so a
+    # document called café.md was staged by this run and then refused by this
+    # run's own verifier (found by the pre-commit steward review).
     local line
     local -A preexisting_staged=()
-    while IFS= read -r line; do
+    while IFS= read -r -d '' line; do
         [[ -n "$line" ]] && preexisting_staged["$line"]=1
-    done < <(git -C "$root" diff --cached --name-only 2>/dev/null)
+    done < <(git -C "$root" diff --cached --name-only -z 2>/dev/null)
 
     local -a staged_by_run=()
     for f in "${allowlist[@]}"; do
-        [[ -f "$root/$f" ]] || continue
+        if [[ ! -f "$root/$f" ]]; then
+            [[ -n "${documents[$f]+set}" ]] || continue
+            git -C "$root" ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
+        fi
         if [[ "$f" == "$version_name" || "$f" == "$(_manifest_fleet_snapshot_file)" ]]; then
             # Force-added: coordination by definition, even under a custom name
             # that a preserved (non-allowlist) .gitignore happens to ignore.
@@ -3548,16 +4158,17 @@ _fleet_root_commit_coordination() {
     done
 
     # Defense-in-depth: refuse to commit if ANYTHING outside the allowlist is staged.
-    local staged bad="" allowed
-    staged="$(git -C "$root" diff --cached --name-only 2>/dev/null)"
-    while IFS= read -r line; do
+    local bad="" allowed
+    local -a staged_names=()
+    while IFS= read -r -d '' line; do
         [[ -n "$line" ]] || continue
+        staged_names+=("$line")
         allowed=false
         for f in "${allowlist[@]}"; do
             [[ "$line" == "$f" ]] && { allowed=true; break; }
         done
         [[ "$allowed" == "true" ]] || bad="$bad $line"
-    done <<< "$staged"
+    done < <(git -C "$root" diff --cached --name-only -z 2>/dev/null)
     if [[ -n "$bad" ]]; then
         log_error "Fleet-root commit ABORTED: non-coordination files staged at the root:$bad"
         log_error "Refusing to commit — this would leak workspace content into the coordination repo."
@@ -3576,7 +4187,7 @@ _fleet_root_commit_coordination() {
     # commit's own output had to be thrown away — a hook's refusal printed to
     # stdout would have corrupted the token. Return codes leave stdout free for
     # whatever git and its hooks say (§82).
-    if [[ -z "$staged" ]]; then
+    if [[ ${#staged_names[@]} -eq 0 ]]; then
         return 3
     fi
 
@@ -3734,6 +4345,23 @@ _fleet_root_release() {
         else
             _fleet_root_outcome "would land the pending fleet version $pending"
         fi
+        # The bump commit stages every carried path with a change, not the
+        # version file alone, and this preview used to name only that one.
+        if _fleet_dir_is_own_git_repo "$root"; then
+            local release_decision also_path
+            local -a also=()
+            release_decision="$(_fleet_gitignore_decision "$root")"
+            while IFS= read -r also_path; do
+                [[ -n "$also_path" && "$also_path" != "$version_name" ]] && also+=("$also_path")
+            done < <(_fleet_root_pending_paths "$root" "$release_decision")
+            if [[ ${#also[@]} -gt 0 ]]; then
+                echo "  - fleet root: that commit would also carry ${#also[@]} other file(s):"
+                for also_path in "${also[@]}"; do
+                    echo "      $also_path"
+                done
+            fi
+            _fleet_root_report_uncarried "$root" "$release_decision"
+        fi
         return 0
     fi
 
@@ -3786,6 +4414,7 @@ _fleet_root_release() {
     else
         _fleet_root_outcome "committed fleet version $next (no origin remote; nothing to push)"
     fi
+    _fleet_root_report_uncarried "$root"
     return 0
 }
 
@@ -3854,9 +4483,11 @@ fleet_ship_manager() {
 Usage: manifest ship fleet manager [patch|minor|major|revision] [-y|--yes] [--dry-run] [--local]
 
 Commit and push the fleet coordination root ONLY — the fleet config, the roster
-(manifest.fleet.tsv), the allowlist .gitignore, CHANGELOG_FLEET.md and the fleet
-version file. Members are not touched, and the root gets no release treatment
-(no VERSION bump, tag, GitHub release or Homebrew).
+(manifest.fleet.tsv), the allowlist .gitignore, CHANGELOG_FLEET.md, the fleet
+version file, any file named under fleet.coordination_files and, with
+fleet.carry_docs: true, the documents in the fleet docs folder. Members are not
+touched, and the root gets no release treatment (no VERSION bump, tag, GitHub
+release or Homebrew).
 
 Options:
   --dry-run                 Explicit preview; no writes, commits, or pushes
@@ -3874,7 +4505,9 @@ Flow:
   -y:      allowlist .gitignore -> stamp (if fleet.versioning != none) -> commit -> push
 
 Nothing outside the coordination allowlist is ever staged. A root with other
-files already staged is refused before any commit.
+files already staged is refused before any commit. Paths at the root that are
+not carried are named at the end of the preview and of the apply, each with the
+one step that would carry it.
 EOF
                 return 0 ;;
             *)
@@ -3908,11 +4541,23 @@ _fleet_manager_run() {
     local -a allowlist=() to_commit=() staged_bad=()
     while IFS= read -r f; do
         [[ -n "$f" ]] && allowlist+=("$f")
-    done < <(_fleet_coordination_files "$root")
+    done < <(_fleet_carried_paths "$root")
+    # What fleet.carry_docs adds, kept apart for one decision below: a commit
+    # of documents alone does not stamp a fleet version (TRACKER §134 D4).
+    local -A document_paths=()
+    if declare -F _fleet_carried_document_paths >/dev/null 2>&1; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && document_paths["$f"]=1
+        done < <(_fleet_carried_document_paths "$root")
+    fi
+    # Decided BEFORE the plan reads the index: whether this run rewrites the
+    # .gitignore changes which carried files git will let it add.
+    local gitignore_decision
+    gitignore_decision="$(_fleet_gitignore_decision "$root")"
 
     if [[ "$is_repo" == "true" ]]; then
         # Already staged: what a commit would carry, and what would make it refuse.
-        while IFS= read -r line; do
+        while IFS= read -r -d '' line; do
             [[ -n "$line" ]] || continue
             allowed=false
             for f in "${allowlist[@]}"; do
@@ -3923,23 +4568,28 @@ _fleet_manager_run() {
             else
                 staged_bad+=("$line")
             fi
-        done < <(git -C "$root" diff --cached --name-only 2>/dev/null)
-        # Not yet staged: exactly what the stager's `git add` would pick up. The
-        # dry-run add is the truthful predictor — it answers "would adding this
-        # change the index" for modified and untracked alike, and stays silent
-        # for a clean file — so the preview cannot disagree with the apply.
-        for f in "${allowlist[@]}"; do
-            [[ -f "$root/$f" ]] || continue
+        done < <(git -C "$root" diff --cached --name-only -z 2>/dev/null)
+        # Not yet staged: exactly what the stager's `git add` would pick up,
+        # asked of the one predictor the nothing-to-do test and the release
+        # preview also read. It answers "would adding this change the index" for
+        # modified, untracked and deleted alike, stays silent for a clean file,
+        # and reads the .gitignore as this run will leave it — the piece the
+        # first version lacked, which is how a newly declared file was committed
+        # by the apply and named by nothing (TRACKER §134(b2)).
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
             _fleet_manager_list_has to_commit "$f" && continue
-            if [[ "$f" == "$version_name" || "$f" == "$(_manifest_fleet_snapshot_file)" ]]; then
-                git -C "$root" add -f --dry-run -- "$f" 2>/dev/null | grep -q . && to_commit+=("$f")
-            else
-                git -C "$root" add --dry-run -- "$f" 2>/dev/null | grep -q . && to_commit+=("$f")
-            fi
-        done
+            to_commit+=("$f")
+        done < <(_fleet_root_pending_paths "$root" "$gitignore_decision")
     else
+        # Not a repository yet: everything carried that exists will be staged —
+        # except what a .gitignore inside the documentation folder hides.
+        local -A hidden_at_init=()
+        while IFS= read -r f; do
+            [[ -n "$f" ]] && hidden_at_init["$f"]=1
+        done < <(_fleet_root_hidden_by_nested_ignore "$root" create ${document_paths[@]+"${!document_paths[@]}"})
         for f in "${allowlist[@]}"; do
-            [[ -f "$root/$f" ]] && to_commit+=("$f")
+            [[ -f "$root/$f" && -z "${hidden_at_init[$f]+set}" ]] && to_commit+=("$f")
         done
     fi
 
@@ -3947,15 +4597,14 @@ _fleet_manager_run() {
         _fleet_manager_list_has to_commit "$(_manifest_fleet_snapshot_file)" || to_commit+=("$(_manifest_fleet_snapshot_file)")
     fi
 
-    local gitignore_decision
-    gitignore_decision="$(_fleet_gitignore_decision "$root")"
     case "$gitignore_decision" in
         # Every decision that WRITES belongs here — `stale` converges an
         # existing root's re-include set (§77(c)) and is a coordination change
         # exactly like the other two. `preserved-stale` is deliberately absent:
         # it announces and writes nothing, so listing it would promise a commit
-        # the apply will not make.
-        create|empty-overwrite|stale)
+        # the apply will not make. `preserved-block` writes Manifest's own block
+        # into an edited file, so it is here.
+        create|empty-overwrite|stale|preserved-block)
             # The allowlist write is itself a coordination change.
             _fleet_manager_list_has to_commit ".gitignore" || to_commit+=(".gitignore")
             ;;
@@ -3973,7 +4622,20 @@ _fleet_manager_run() {
     if [[ "$is_repo" == "true" ]]; then
         pending="$(_fleet_root_pending_version "$root" "$version_name" "$current")"
     fi
-    if [[ -z "$pending" && "$scheme" != "none" ]] && { [[ ${#to_commit[@]} -gt 0 ]] || [[ "$bump_requested" == "true" ]]; }; then
+    # A commit of documents alone does not stamp: a fleet version records a
+    # release of the member set, and a corrected typo is not one (§134 D4).
+    local coordination_changes=0
+    for f in ${to_commit[@]+"${to_commit[@]}"}; do
+        [[ -n "${document_paths[$f]+set}" ]] && continue
+        # The .gitignore changing only inside the documentation block is part
+        # of the documents' bookkeeping, not a coordination change.
+        if [[ "$f" == ".gitignore" && "$is_repo" == "true" ]] \
+           && _fleet_gitignore_change_is_block_only "$root" "$gitignore_decision"; then
+            continue
+        fi
+        coordination_changes=$((coordination_changes + 1))
+    done
+    if [[ -z "$pending" && "$scheme" != "none" ]] && { [[ "$coordination_changes" -gt 0 ]] || [[ "$bump_requested" == "true" ]]; }; then
         next="$(_fleet_next_version "$scheme" "$current" "$increment_type")"
         [[ -n "$next" && "$next" != "$current" ]] || next=""
     fi
@@ -4013,11 +4675,11 @@ _fleet_manager_run() {
     done
     local message="chore(fleet): update coordination files"
     if [[ -n "$stamp" && ${#changed_files[@]} -gt 0 ]]; then
-        message="chore(fleet): bump fleet version to $stamp (updates: $(IFS=', '; echo "${changed_files[*]}"))"
+        message="chore(fleet): bump fleet version to $stamp (updates: $(_fleet_join_capped "${changed_files[@]}"))"
     elif [[ -n "$stamp" ]]; then
         message="chore(fleet): bump fleet version to $stamp"
     elif [[ ${#changed_files[@]} -gt 0 ]]; then
-        message="chore(fleet): update $(IFS=', '; echo "${changed_files[*]}")"
+        message="chore(fleet): update $(_fleet_join_capped "${changed_files[@]}")"
     fi
 
     _fleet_manager_scope_block "$root"
@@ -4040,10 +4702,16 @@ _fleet_manager_run() {
     if [[ "$execution_mode" == "preview" ]]; then
         echo ""
         echo "Fleet manager plan"
-        if [[ "$will_commit" != "true" && "$will_push" != "true" ]]; then
+        # Nothing to do — unless `-y` would REFUSE. That case falls through to
+        # the full plan, which prints the refusal: this return used to sit above
+        # it, so a root whose only pending change was a hand-staged stray file
+        # previewed as "nothing to commit or push" and then refused on apply
+        # (TRACKER §134(b1)).
+        if [[ "$will_commit" != "true" && "$will_push" != "true" && ${#refusals[@]} -eq 0 ]]; then
             echo "  - fleet root: nothing to commit or push"
             _MANIFEST_CLI_FLEET_ROOT_OUTCOME="nothing to commit or push"
             [[ -n "$push_note" ]] && echo "    ($push_note)"
+            _fleet_root_report_uncarried "$root" "$gitignore_decision"
             echo ""
             echo "No changes written."
             return "$(manifest_preview_exit_code)"
@@ -4059,7 +4727,16 @@ _fleet_manager_run() {
             echo "  - fleet root: would stamp fleet version ${current:-(unset)} → $next ($version_name)"
         fi
         if [[ "$will_commit" == "true" ]]; then
-            echo "  - fleet root: would commit $(IFS=', '; echo "${to_commit[*]}")"
+            # Every file, by name: the preview is where a widened set is
+            # disclosed. Past four, one per line rather than one long one.
+            if [[ ${#to_commit[@]} -le 4 ]]; then
+                echo "  - fleet root: would commit $(IFS=', '; echo "${to_commit[*]}")"
+            else
+                echo "  - fleet root: would commit ${#to_commit[@]} files:"
+                for f in "${to_commit[@]}"; do
+                    echo "      $f"
+                done
+            fi
             echo "      \"$message\""
         fi
         if [[ "$will_push" == "true" ]]; then
@@ -4067,6 +4744,7 @@ _fleet_manager_run() {
         elif [[ -n "$push_note" ]]; then
             echo "  - fleet root: $push_note"
         fi
+        _fleet_root_report_uncarried "$root" "$gitignore_decision"
         if [[ ${#refusals[@]} -gt 0 ]]; then
             local r
             for r in "${refusals[@]}"; do
@@ -4101,6 +4779,7 @@ _fleet_manager_run() {
         echo "Fleet root: nothing to commit or push."
         _MANIFEST_CLI_FLEET_ROOT_OUTCOME="nothing to commit or push"
         [[ -n "$push_note" ]] && echo "  ($push_note)"
+        _fleet_root_report_uncarried "$root" "$gitignore_decision"
         return 0
     fi
 
@@ -4137,7 +4816,7 @@ _fleet_manager_run() {
         local commit_rc=0
         _fleet_root_commit_coordination "$root" "$message" || commit_rc=$?
         case "$commit_rc" in
-            0) echo "  - fleet root: committed $(IFS=', '; echo "${to_commit[*]}")" ;;
+            0) echo "  - fleet root: committed $(_fleet_join_capped "${to_commit[@]}")" ;;
             3) echo "  - fleet root: nothing to commit after staging (already current)" ;;
             *) return 1 ;;
         esac
@@ -4150,6 +4829,8 @@ _fleet_manager_run() {
     elif [[ -n "$push_note" ]]; then
         echo "  - fleet root: $push_note"
     fi
+    # Decided afresh: the .gitignore this run wrote is the one on disk now.
+    _fleet_root_report_uncarried "$root"
     echo "✅ Fleet manager complete."
     _MANIFEST_CLI_FLEET_ROOT_OUTCOME="manager complete ($push_note)"
     [[ "$will_push" == "true" ]] && _MANIFEST_CLI_FLEET_ROOT_OUTCOME="manager complete (pushed $branch)"
@@ -4292,6 +4973,9 @@ EOF
             echo "Nothing to release: no member has changes since its tag, and the fleet root is level with its upstream."
         fi
         echo "(--force-bump includes at-tag members.)"
+        # The one place a fleet ship stopped before any root surface could say
+        # what the root is leaving behind.
+        _fleet_root_report_uncarried "${MANIFEST_CLI_FLEET_ROOT:-$PWD}"
         # The per-member skip lines the apply loop would have printed, so the
         # apply's contract ("<member>: skipped (<reason>)") holds whether or not
         # the loop runs. Counted here, not taken from the plan: the plan keeps
@@ -4590,21 +5274,14 @@ _fleet_ship_nothing_to_do() {
 # Include invalid staged content so the manager can refuse it instead of a
 # successful "nothing to do" hiding it.
 _fleet_manager_has_work() {
-    local root="${MANIFEST_CLI_FLEET_ROOT:-$PWD}" f version_name
-    version_name="$(_fleet_root_version_name "$root")"
+    local root="${MANIFEST_CLI_FLEET_ROOT:-$PWD}"
     _fleet_dir_is_own_git_repo "$root" || return 0
-    case "$(_fleet_gitignore_decision "$root")" in
-        create|empty-overwrite|stale) return 0 ;;
-    esac
+    _fleet_gitignore_decision_writes "$(_fleet_gitignore_decision "$root")" && return 0
     [[ -n "$(git -C "$root" diff --cached --name-only)" ]] && return 0
-    while IFS= read -r f; do
-        [[ -f "$root/$f" ]] || continue
-        if [[ "$f" == "$version_name" || "$f" == "$(_manifest_fleet_snapshot_file)" ]]; then
-            git -C "$root" add -f --dry-run -- "$f" 2>/dev/null | grep -q . && return 0
-        else
-            git -C "$root" add --dry-run -- "$f" 2>/dev/null | grep -q . && return 0
-        fi
-    done < <(_fleet_coordination_files "$root")
+    # The plan's own predictor, so "nothing to do" here and "nothing to commit"
+    # there are one answer. A write decision already returned above, so the
+    # .gitignore on disk is the one the apply would stage against.
+    [[ -n "$(_fleet_root_pending_paths "$root" current)" ]] && return 0
     _fleet_root_has_unpushed_commits "$root" && return 0
     if git -C "$root" remote get-url origin >/dev/null 2>&1 \
         && git -C "$root" rev-parse --verify HEAD >/dev/null 2>&1 \
@@ -4694,7 +5371,22 @@ fleet_validate() {
     echo "Validating fleet: $MANIFEST_CLI_FLEET_NAME"
     echo ""
 
-    validate_fleet_config
+    local validate_rc=0
+    validate_fleet_config || validate_rc=$?
+
+    # What the coordination root holds and does not carry (TRACKER §134(a)).
+    # A report, never a failure: a root with a deliberate stray file is valid.
+    local root="${MANIFEST_CLI_FLEET_ROOT:-$PWD}"
+    if _fleet_dir_is_own_git_repo "$root"; then
+        local uncarried
+        uncarried="$(_fleet_root_report_uncarried "$root")"
+        if [[ -n "$uncarried" ]]; then
+            echo ""
+            echo "Coordination root"
+            printf '%s\n' "$uncarried"
+        fi
+    fi
+    return "$validate_rc"
 }
 
 # =============================================================================

@@ -145,6 +145,27 @@ readonly MANIFEST_CLI_FLEET_DEFAULT_VERSION_FILE="FLEET_VERSION"
 #      what is actually on disk there — see the directory rule below. Absent,
 #      only the syntactic rules run, so a caller without a root still gets
 #      every rejection that does not need one.
+
+# The secret-shaped-name rule on its own. Sets _MANIFEST_CLI_FLEET_NAME_CHECK_REASON to the
+# refusal, or to nothing when the name is acceptable. A variable and not stdout
+# because the documentation enumerator asks once per file, and a subshell per
+# file is the difference between a walk and a wait on a large folder.
+_MANIFEST_CLI_FLEET_NAME_CHECK_REASON=""
+_fleet_secret_shaped_name_check() {
+    local folded="${1,,}"
+    _MANIFEST_CLI_FLEET_NAME_CHECK_REASON=""
+    case "$folded" in
+        .env.example|.env.template) : ;;
+        .env|.env.*|*.env)
+            _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is environment-file shaped, which is where credentials live" ;;
+        *.local.yaml|*.local.yml|*.local.json|*.local.toml)
+            _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is a host-local layer by naming convention, not a shared coordination file" ;;
+        *.pem|*.key|*.p12|*.pfx|*.keystore|*.jks|id_rsa|id_dsa|id_ecdsa|id_ed25519)
+            _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is key-material shaped" ;;
+    esac
+    return 0
+}
+
 _fleet_coordination_name_reject_reason() {
     local name="$1" mode="${2:-}" root="${3:-}"
 
@@ -193,18 +214,13 @@ _fleet_coordination_name_reject_reason() {
     # `.env.example` and `.env.template` are the two the repo's own rules
     # already carve out — they exist to be committed, and refusing them would
     # make this arm wrong in the one case an operator is most likely to want.
-    case "$folded" in
-        .env.example|.env.template) : ;;
-        .env|.env.*|*.env)
-            printf '%s' "is environment-file shaped, which is where credentials live"
-            return 0 ;;
-        *.local.yaml|*.local.yml|*.local.json|*.local.toml)
-            printf '%s' "is a host-local layer by naming convention, not a shared coordination file"
-            return 0 ;;
-        *.pem|*.key|*.p12|*.pfx|*.keystore|*.jks|id_rsa|id_dsa|id_ecdsa|id_ed25519)
-            printf '%s' "is key-material shaped"
-            return 0 ;;
-    esac
+    # ONE copy of the shapes: the documentation carrier applies the same rule to
+    # the base name of every file under the carried folder (TRACKER §134(d1)).
+    _fleet_secret_shaped_name_check "$name"
+    if [[ -n "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]]; then
+        printf '%s' "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON"
+        return 0
+    fi
 
     # A DIRECTORY is refused, and the reason is not tidiness. The .gitignore the
     # root renders is `/*` plus one `!/<name>` per entry, and git's re-include
@@ -328,6 +344,321 @@ _fleet_extra_coordination_files() {
         seen_list="$seen_list,$folded"
         printf '%s\n' "$trimmed"
     done
+    return 0
+}
+
+# =============================================================================
+# THE CARRIED DOCUMENTATION FOLDER (TRACKER §134(d))
+# =============================================================================
+# A fleet root may carry ONE documentation folder, and only when its tracked
+# config says so (`fleet.carry_docs: true`). The folder is whatever the fleet
+# docs writer already resolves — one resolver, below, read by both — so the
+# writer and the carrier cannot name two folders.
+#
+# The allowlist stays an allowlist. Nothing here re-includes a subtree and lets
+# git decide: the enumerator returns the eligible files BY NAME, the stager adds
+# those names, and the staged-set verifier accepts a path under the folder only
+# when it is in the enumeration. `fleet.coordination_files` keeps refusing
+# directories for the reason written on its validator.
+#
+# What is eligible, and why each rule exists:
+#   - a regular file, never a symlink: a link's target is outside this review
+#   - no hidden path component: `.env.md` is a document type by its extension
+#     and a credential file by its name; a dot-directory is tool state
+#   - not secret-shaped by base name: the same shapes the validator refuses,
+#     because this key also widens what the root PUSHES
+#   - a document type: there is no key-material scan on the fleet ship path,
+#     and a folder called docs/platform/ is exactly where a kustomization or an
+#     env file would otherwise ride along
+#   - not inside a nested git repository: that is a member, or somebody's clone
+# =============================================================================
+
+# True when the root's tracked config switches the folder on. Read from the
+# file, never from the environment: what a root pushes is declared where a
+# reviewer of the root can see it.
+_fleet_carry_docs_enabled() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    local config="${MANIFEST_CLI_FLEET_CONFIG_FILE:-$root/manifest.fleet.config.yaml}"
+    [[ -f "$config" ]] || return 1
+    declare -F get_yaml_value >/dev/null 2>&1 || return 1
+    local value
+    value="$(get_yaml_value "$config" ".fleet.carry_docs" "" 2>/dev/null)" || return 1
+    case "${value,,}" in
+        true|yes|on|1) return 0 ;;
+    esac
+    return 1
+}
+
+# The fleet-root docs folder, as the writer resolves it. The three writer call
+# sites read this function; so does the carrier.
+_fleet_docs_root_folder() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    local config="${MANIFEST_CLI_FLEET_CONFIG_FILE:-$root/manifest.fleet.config.yaml}"
+    MANIFEST_CLI_FLEET_CONFIG_FILE="$config" \
+        get_fleet_config_value "docs_fleet_root_folder" "$MANIFEST_CLI_FLEET_DEFAULT_DOCS_FLEET_ROOT_FOLDER"
+}
+
+# Member paths from the roster, relative to the root, one per line. Read from
+# the TSV directly so it answers before (and without) a loaded fleet config.
+_fleet_member_relpaths() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    local tsv="$root/manifest.fleet.tsv"
+    [[ -f "$tsv" ]] || return 0
+    awk -F'\t' '
+        /^#/ || NF < 3 { next }
+        { p = $3; sub(/^\.\//, "", p); sub(/\/+$/, "", p); if (p != "" && p != ".") print p }
+    ' "$tsv"
+}
+
+# Echoes a reason when the docs FOLDER cannot be carried, nothing when it can.
+#   $1 fleet root   $2 folder name
+_fleet_docs_folder_reject_reason() {
+    local root="$1" name="$2"
+    if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        printf '%s' "is not a plain directory name at the fleet root"
+        return 0
+    fi
+    case "${name,,}" in
+        .|..) printf '%s' "is a directory reference, not a folder name"; return 0 ;;
+        .git|.github) printf '%s' "is git or CI metadata, not a documentation folder"; return 0 ;;
+        # Every file beneath a dot-folder has a hidden path component, so the
+        # enumerator would carry none of them while the .gitignore block
+        # un-ignored the folder — found by the pre-commit steward review.
+        .*) printf '%s' "is hidden (a name beginning with a dot)"; return 0 ;;
+    esac
+    if [[ -L "$root/$name" ]]; then
+        printf '%s' "is a symbolic link"
+        return 0
+    fi
+    if [[ -e "$root/$name/.git" ]]; then
+        printf '%s' "is a git repository of its own"
+        return 0
+    fi
+    local member
+    while IFS= read -r member; do
+        [[ -n "$member" ]] || continue
+        if [[ "$member" == "$name" || "$member" == "$name/"* ]]; then
+            printf '%s' "is or contains the member path '$member'"
+            return 0
+        fi
+    done < <(_fleet_member_relpaths "$root")
+    return 0
+}
+
+# The document types the folder carries, lower case, one per line. The
+# .gitignore block and the per-file rule both read this list.
+_fleet_docs_extensions() {
+    printf '%s\n' md markdown mdx txt rst adoc pdf png jpg jpeg gif svg webp
+}
+
+# The secret shapes as globs over a name WITHOUT its document extension, one
+# per line, lower case. `server.pem.md` is a document by its extension and key
+# material by its name; so is `prod.env.txt`. The per-file rule below refuses
+# them by checking the stem, and the .gitignore block re-ignores `<glob>.*`
+# from this same list, so the two cannot drift (found by the pre-commit steward
+# review: all three shapes were being carried).
+_fleet_secret_stem_globs() {
+    printf '%s\n' '*.env' '*.local.yaml' '*.local.yml' '*.local.json' '*.local.toml' \
+        '*.pem' '*.key' '*.p12' '*.pfx' '*.keystore' '*.jks' \
+        'id_rsa' 'id_dsa' 'id_ecdsa' 'id_ed25519'
+}
+
+# The list above, read once per process: the per-file rule runs for every file
+# under the folder, and a subshell each time is a wait on a large one.
+_MANIFEST_CLI_FLEET_SECRET_STEM_GLOBS=()
+
+# Sets _MANIFEST_CLI_FLEET_NAME_CHECK_REASON to why the file at root-relative path $1 is not
+# carried, or to nothing when it is eligible by NAME. (Whether it is a regular
+# file outside a nested repository is the enumerator's question, not this one.)
+_fleet_docs_file_check() {
+    local rel="$1"
+    local base="${rel##*/}"
+    _MANIFEST_CLI_FLEET_NAME_CHECK_REASON=""
+    if [[ "$rel" == *$'\n'* ]]; then
+        _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="has a line break in its name"
+        return 0
+    fi
+    case "/$rel" in
+        */.*) _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is hidden (a name beginning with a dot)"; return 0 ;;
+    esac
+    _fleet_secret_shaped_name_check "$base"
+    [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] || return 0
+    local ext=""
+    [[ "$base" == *.* ]] && ext="${base##*.}"
+    case "${ext,,}" in
+        md|markdown|mdx|txt|rst|adoc|pdf|png|jpg|jpeg|gif|svg|webp) : ;;
+        *) _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is not a document type (Markdown, text, reStructuredText, AsciiDoc, PDF or an image)"
+           return 0 ;;
+    esac
+    # The same shapes again, with ANYTHING after them: `<shape>.*`, which is
+    # exactly the rule the .gitignore block renders. Matching only the name
+    # minus its last extension was narrower than the block — id_ed25519.pub.md
+    # was enumerated here and hidden there, so the outcome line named a file
+    # the commit did not hold (found by the steward's second pass).
+    if [[ ${#_MANIFEST_CLI_FLEET_SECRET_STEM_GLOBS[@]} -eq 0 ]]; then
+        local line
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && _MANIFEST_CLI_FLEET_SECRET_STEM_GLOBS+=("$line")
+        done < <(_fleet_secret_stem_globs)
+    fi
+    local folded="${base,,}" glob
+    for glob in "${_MANIFEST_CLI_FLEET_SECRET_STEM_GLOBS[@]}"; do
+        # shellcheck disable=SC2254  # the glob is meant to match as a pattern
+        case "$folded" in
+            $glob.*)
+                _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is secret-shaped under its document extension (${glob})"
+                return 0 ;;
+        esac
+    done
+    return 0
+}
+
+# Nested git repositories under DIR, each as "<path>/", NUL-separated.
+_fleet_docs_nested_repos() {
+    local dir="$1"
+    [[ -d "$dir" ]] || return 0
+    local git_entry
+    while IFS= read -r -d '' git_entry; do
+        printf '%s/\0' "${git_entry%/.git}"
+    done < <(find "$dir" -mindepth 2 -name .git -prune -print0 2>/dev/null)
+}
+
+# The eligible documents under the carried folder, root-relative, one per line.
+# Empty when the key is off or the folder is refused. Works at a root that is
+# not a git repository yet, so it walks the disk and only then asks git for
+# what the disk can no longer show: a tracked document that was deleted, which
+# has to be staged too or the root keeps the file forever.
+_fleet_carried_docs() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    _fleet_carry_docs_enabled "$root" || return 0
+    local folder
+    folder="$(_fleet_docs_root_folder "$root")"
+    [[ -z "$(_fleet_docs_folder_reject_reason "$root" "$folder")" ]] || return 0
+
+    local dir="$root/$folder" file rel nested skip
+    local -a nested_repos=()
+    while IFS= read -r -d '' nested; do
+        nested_repos+=("$nested")
+    done < <(_fleet_docs_nested_repos "$dir")
+
+    if [[ -e "$root/.git" ]] && git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        # In a repository the names come from GIT, NUL-separated, not from the
+        # disk. The staged-set verifier compares these names with git's, and a
+        # name the filesystem spells one way and git another — `café.md` stored
+        # decomposed, or anything git quotes in line output — was previewed,
+        # staged, and then refused as "non-coordination" by the verifier (found
+        # by the pre-commit steward review). `--cached --others` with no exclude
+        # flag is every tracked and every untracked path, ignored included: the
+        # root's own .gitignore hides this folder until the block is written.
+        while IFS= read -r -d '' rel; do
+            file="$root/$rel"
+            [[ "$rel" == */ ]] && continue          # a nested repository
+            [[ -L "$file" ]] && continue
+            if [[ -e "$file" ]]; then
+                [[ -f "$file" ]] || continue
+            fi
+            skip=false
+            for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
+                [[ "$file" == "$nested"* ]] && { skip=true; break; }
+            done
+            [[ "$skip" == "true" ]] && continue
+            _fleet_docs_file_check "$rel"
+            [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] && printf '%s\n' "$rel"
+        done < <(git -C "$root" ls-files -z --cached --others -- "$folder" 2>/dev/null | LC_ALL=C sort -zu)
+    elif [[ -d "$dir" ]]; then
+        while IFS= read -r -d '' file; do
+            skip=false
+            for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
+                [[ "$file" == "$nested"* ]] && { skip=true; break; }
+            done
+            [[ "$skip" == "true" ]] && continue
+            rel="${file#"$root"/}"
+            _fleet_docs_file_check "$rel"
+            [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] && printf '%s\n' "$rel"
+        done < <(find "$dir" -type f -print0 2>/dev/null | LC_ALL=C sort -z)
+    fi
+    return 0
+}
+
+# What sits under the carried folder that git would otherwise offer to
+# `git add .` and the stager will never add: symlinks as "<path>", nested
+# repositories as "<path>/", root-relative, NUL-separated, sorted. The
+# .gitignore block names each one, because a symlink called notes.md matches a
+# document rule and a nested clone is a gitlink to git.
+_fleet_docs_unstageable_paths() {
+    local root="$1" folder="$2"
+    local dir="$root/$folder" entry
+    [[ -d "$dir" ]] || return 0
+    {
+        while IFS= read -r -d '' entry; do
+            printf '%s\0' "${entry#"$root"/}"
+        done < <(find "$dir" -name .git -prune -o -type l -print0 2>/dev/null)
+        while IFS= read -r -d '' entry; do
+            printf '%s\0' "${entry#"$root"/}"
+        done < <(_fleet_docs_nested_repos "$dir")
+    } | LC_ALL=C sort -zu
+}
+
+# The files the docs-site writer creates under the site folder, relative to it.
+# The carrier takes EXACTLY these — not the folder: a site folder also collects
+# a deploy script, node_modules and tool credentials, and the first cut carried
+# all of it (found by the pre-commit steward review). Tied to the writer by the
+# test that a docs run plus one manager apply leaves nothing uncommitted.
+_fleet_docs_site_files() {
+    printf '%s\n' "_config.yml" "index.md" "_layouts/default.html" "assets/css/manifest.css" ".gitignore"
+}
+
+# True when the root's config turns the docs SITE on explicitly (TRACKER
+# §134 D3). At a repo, site generation is on by default. At a fleet root it is
+# not: the site and its Pages workflow are an execution surface on the remote,
+# and a root runs them only when its own config asks.
+_fleet_docs_root_site_explicit() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    local config="${MANIFEST_CLI_FLEET_CONFIG_FILE:-$root/manifest.fleet.config.yaml}"
+    local key value
+    for key in docs_gen_site docs_site_enabled; do
+        value="$(MANIFEST_CLI_FLEET_CONFIG_FILE="$config" get_fleet_config_value "$key" "")"
+        case "${value,,}" in
+            true|yes|on|1) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# The docs-site source folder at the root, or nothing when it cannot be
+# carried. Same refusals as the documentation folder.
+_fleet_docs_root_site_folder() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    local config="${MANIFEST_CLI_FLEET_CONFIG_FILE:-$root/manifest.fleet.config.yaml}"
+    local folder
+    folder="$(MANIFEST_CLI_FLEET_CONFIG_FILE="$config" get_fleet_config_value "docs_site_source_dir" "docs-site")"
+    [[ -z "$(_fleet_docs_folder_reject_reason "$root" "$folder")" ]] || return 0
+    printf '%s' "$folder"
+}
+
+# The Pages workflow the site writer creates, root-relative.
+_fleet_docs_site_workflow_path() {
+    printf '%s' ".github/workflows/manifest-docs-pages.yml"
+}
+
+# Everything `fleet.carry_docs` adds to what the root commits, root-relative,
+# one per line: the root CHANGELOG.md the fleet docs writer prepends to, the
+# eligible documents, and — only where the root asks for a docs site — the
+# site's own files and its workflow. Empty when the key is off.
+_fleet_carried_document_paths() {
+    local root="${1:-${MANIFEST_CLI_FLEET_ROOT:-$PWD}}"
+    _fleet_carry_docs_enabled "$root" || return 0
+    printf '%s\n' "CHANGELOG.md"
+    _fleet_carried_docs "$root"
+    _fleet_docs_root_site_explicit "$root" || return 0
+    local site rel
+    site="$(_fleet_docs_root_site_folder "$root")"
+    if [[ -n "$site" ]]; then
+        while IFS= read -r rel; do
+            [[ -n "$rel" ]] && printf '%s/%s\n' "$site" "$rel"
+        done < <(_fleet_docs_site_files)
+    fi
+    printf '%s\n' "$(_fleet_docs_site_workflow_path)"
     return 0
 }
 

@@ -472,3 +472,129 @@ YAML
     run git -C "$SCRATCH/child" rev-parse --is-inside-work-tree
     [ "$output" = "true" ]                  # ...which the old --is-inside-work-tree check wrongly passed
 }
+
+# ---------------------------------------------------------------------------
+# One guard per outcome arm of create_fleet_gitignore (TRACKER §87).
+#
+# §77(c) ended with an instruction — "add a guard per arm, each asserting its
+# distinctive text, in the next change that touches the file" — and shipped
+# with one assertion ("kept every existing rule") that matches more than one
+# arm. So an arm that stopped producing its own message, or two arms collapsed
+# onto one, would not have been noticed. The `stale` arm's "out of step"
+# wording had no coverage at all.
+#
+# Each arm is driven for real, and its output is checked for its OWN text and
+# for the absence of every other arm's.
+# ---------------------------------------------------------------------------
+
+# Arm name -> the text only that arm produces.
+arm_text() {
+    case "$1" in
+        create)                  echo ".gitignore" ;;
+        empty-overwrite)         echo ".gitignore:empty-overwrite" ;;
+        stale-out-of-step)       echo "was out of step with the coordination file list" ;;
+        stale-missing-version)   echo "did not re-include" ;;
+        preserved-stale-present) echo "has local edits to the managed block" ;;
+        preserved-stale-missing) echo "does not re-include" ;;
+        preserved)               echo ".gitignore:preserved" ;;
+    esac
+}
+
+# Put $SCRATCH into the state that takes ARM.
+arm_fixture() {
+    unset MANIFEST_CLI_FLEET_CONFIG_FILE
+    rm -f "$SCRATCH/.gitignore" "$SCRATCH/manifest.fleet.config.yaml"
+    case "$1" in
+        create) : ;;
+        empty-overwrite)
+            printf '# nothing here yet\n\n' > "$SCRATCH/.gitignore" ;;
+        stale-out-of-step)
+            # Ours, version line present, and one declared name it lacks.
+            create_fleet_gitignore "$SCRATCH" >/dev/null
+            printf 'fleet:\n  name: "f"\n  coordination_files:\n    - RUNBOOK.md\n' \
+                > "$SCRATCH/manifest.fleet.config.yaml" ;;
+        stale-missing-version)
+            create_fleet_gitignore "$SCRATCH" >/dev/null
+            printf 'fleet:\n  name: "f"\n  version_file: "FLEET.stamp"\n' \
+                > "$SCRATCH/manifest.fleet.config.yaml" ;;
+        preserved-stale-present)
+            create_fleet_gitignore "$SCRATCH" >/dev/null
+            printf '\n# my own rule\n*.log\n' >> "$SCRATCH/.gitignore" ;;
+        preserved-stale-missing)
+            create_fleet_gitignore "$SCRATCH" >/dev/null
+            printf '\n# my own rule\n*.log\n' >> "$SCRATCH/.gitignore"
+            printf 'fleet:\n  name: "f"\n  version_file: "FLEET.stamp"\n' \
+                > "$SCRATCH/manifest.fleet.config.yaml" ;;
+        preserved)
+            printf 'node_modules/\n*.log\n' > "$SCRATCH/.gitignore" ;;
+    esac
+}
+
+ALL_ARMS="create empty-overwrite stale-out-of-step stale-missing-version preserved-stale-present preserved-stale-missing preserved"
+
+@test "§87: every arm of create_fleet_gitignore produces its own text and no other arm's" {
+    local arm other own
+    for arm in $ALL_ARMS; do
+        arm_fixture "$arm"
+        run create_fleet_gitignore "$SCRATCH"
+        [ "$status" -eq 0 ] || { echo "arm $arm exited $status" >&2; return 1; }
+        own="$(arm_text "$arm")"
+        case "$arm" in
+            # These two are a bare token on stdout: match the whole output, or
+            # `.gitignore` would also match every longer token.
+            create|preserved)
+                [ "$output" = "$own" ] || { echo "arm $arm printed: $output" >&2; return 1; } ;;
+            *)
+                grep -qF -- "$own" <<<"$output" || { echo "arm $arm lacks its own text '$own': $output" >&2; return 1; } ;;
+        esac
+        for other in $ALL_ARMS; do
+            [[ "$other" == "$arm" ]] && continue
+            case "$other" in
+                create) continue ;;   # a prefix of every token; covered by the exact match above
+            esac
+            if grep -qF -- "$(arm_text "$other")" <<<"$output"; then
+                # `.gitignore:preserved` is a prefix of `.gitignore:preserved-stale`.
+                if [[ "$other" == "preserved" && "$arm" == preserved-stale-* ]]; then
+                    grep -qxF -- ".gitignore:preserved" <<<"$output" || continue
+                fi
+                echo "arm $arm also produced arm $other's text: $output" >&2
+                return 1
+            fi
+        done
+    done
+}
+
+@test "§87: the decision function names each arm's state, so the fixtures above are the arms they claim" {
+    local arm want
+    for arm in $ALL_ARMS; do
+        arm_fixture "$arm"
+        case "$arm" in
+            stale-*)           want="stale" ;;
+            preserved-stale-*) want="preserved-stale" ;;
+            *)                 want="$arm" ;;
+        esac
+        run _fleet_gitignore_decision "$SCRATCH"
+        [ "$output" = "$want" ] || { echo "fixture for $arm decided '$output', wanted '$want'" >&2; return 1; }
+    done
+}
+
+@test "§87: the current arm is silent, and writes nothing" {
+    unset MANIFEST_CLI_FLEET_CONFIG_FILE
+    rm -f "$SCRATCH/.gitignore" "$SCRATCH/manifest.fleet.config.yaml"
+    create_fleet_gitignore "$SCRATCH" >/dev/null
+    local before; before="$(cat "$SCRATCH/.gitignore")"
+    run create_fleet_gitignore "$SCRATCH"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(cat "$SCRATCH/.gitignore")" = "$before" ]
+}
+
+@test "§87: the stale arm's 'out of step' message is the one a root sees when only a declared name is missing" {
+    arm_fixture stale-out-of-step
+    run create_fleet_gitignore "$SCRATCH"
+    [[ "$output" == *"was out of step with the coordination file list"* ]]
+    [[ "$output" == *".gitignore:stale-updated"* ]]
+    grep -qxF '!/RUNBOOK.md' "$SCRATCH/.gitignore"
+    # It does not claim the version line was missing: it was there.
+    refute grep -qF "did not re-include" <<<"$output"
+}
