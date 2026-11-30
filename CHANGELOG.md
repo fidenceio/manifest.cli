@@ -1,5 +1,20 @@
 # Changelog
 
+## [66.1.0] - 2026-11-30
+
+**Release Type:** Minor
+
+### Changes
+
+- Fix(security): match OpenPGP private key blocks in the key-material scan (§134)
+- Feat(fleet): carry a fleet root's documentation with fleet.carry_docs, name what the root is not carrying, and hold the manager preview to its apply (§134, §87)
+- Fix(fleet): refuse a fleet-root commit that newly carries private key material (§134)
+- Fix(docs): at a fleet root, write no docs site by default, keep a hand-written INDEX.md, and say only what was written (§134, §3)
+- Docs: describe the fleet root's carried documentation, its not-carried report and the key scan (§134)
+- Fix(fleet): never rewrite a fleet root .gitignore whose documentation block has lost its closing marker (§134)
+- Docs(tracker): retire §134 and §87, mark §3(a) fixed, file §135, and correct §2(a)'s scan scope
+
+
 ## [66.0.0] - 2026-11-23
 
 **Release Type:** Major
@@ -123,18 +138,3 @@
 
 - Feat(cli)!: remove single-letter switches; only -y keeps a short form
 - Docs(reference): drop short spellings from COMMAND_REFERENCE usage lines
-
-
-## [62.0.1] - 2026-10-21
-
-**Release Type:** Patch
-
-### Changes
-
-- Fix(ci): restore required native macOS validation
-- Test(ci): isolate release recipe checks from checkout branch state
-- Test(ci): exercise generated gates on native runners without Docker
-- Test(ci): keep Docker fixture state outside product namespace
-- Chore(agents): add Codex mirrors of the four .claude/agents charters
-- Docs(site): add Fleet mechanics and decision-tree pages (v63 design preview)
-- Docs(tracker): file the v63 Fleet design as §93–§96; prune §34's clone half into §95a
