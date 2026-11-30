@@ -185,7 +185,97 @@ fleet_docs_run_fleet_root() {
     local timestamp="$2"
     local release_type="${3:-patch}"
     fleet_docs_export_generation_config
-    manifest_docs_generate "$fleet_version" "$timestamp" "$release_type" "fleet-root"
+
+    # At a fleet ROOT the docs site is off unless the root's own config turns
+    # it on (TRACKER §134 D3). The exported value above is the per-repo one,
+    # where site generation defaults to on — right for a member, wrong here: a
+    # root run used to write a site and a Pages workflow that no root commit
+    # ever carried. And GitHub Pages is switched on only for a workflow this
+    # root will actually commit, never for one that stays on one disk.
+    local root="${MANIFEST_CLI_FLEET_ROOT:-$PWD}"
+    local root_site="false" root_pages="false"
+    if _fleet_docs_root_site_explicit "$root"; then
+        root_site="true"
+        if _fleet_carry_docs_enabled "$root"; then
+            root_pages="${MANIFEST_CLI_DOCS_SITE_ENABLE_PAGES:-true}"
+        fi
+    fi
+    local rc=0
+    MANIFEST_CLI_DOCS_GENERATE_SITE="$root_site" \
+    MANIFEST_CLI_DOCS_SITE_ENABLED="$root_site" \
+    MANIFEST_CLI_DOCS_SITE_ENABLE_PAGES="$root_pages" \
+        manifest_docs_generate "$fleet_version" "$timestamp" "$release_type" "fleet-root" || rc=$?
+    _fleet_docs_report_root_outputs "$root" "$root_site"
+    return "$rc"
+}
+
+# What a fleet-root docs run wrote, and whether THIS ROOT commits each file.
+# The writer supplies the paths — most of them sit in folders the manager's own
+# report never walks — and the carrier's list answers "carried". One statement
+# of what was written, where a sentence used to claim the files were committed
+# (TRACKER §134(c)).
+#   $1 root   $2 "true" when this run generated the docs site
+_fleet_docs_report_root_outputs() {
+    local root="$1" site_on="${2:-false}"
+    declare -F _fleet_carried_paths >/dev/null 2>&1 || return 0
+    declare -F _fleet_dir_is_own_git_repo >/dev/null 2>&1 || return 0
+    _fleet_dir_is_own_git_repo "$root" || return 0
+
+    local path
+    local -A carried=()
+    while IFS= read -r path; do
+        [[ -n "$path" ]] && carried["$path"]=1
+    done < <(_fleet_carried_paths "$root" 2>/dev/null)
+
+    local folder
+    folder="$(_fleet_docs_root_folder "$root")"
+    local -a outputs=("CHANGELOG.md" "$folder/INDEX.md" "README.md")
+    if [[ "$site_on" == "true" ]]; then
+        # The site writer's own files, from the list the carrier reads.
+        local site site_file
+        site="$(MANIFEST_CLI_FLEET_CONFIG_FILE="${MANIFEST_CLI_FLEET_CONFIG_FILE:-$root/manifest.fleet.config.yaml}" get_fleet_config_value "docs_site_source_dir" "docs-site")"
+        while IFS= read -r site_file; do
+            [[ -n "$site_file" ]] && outputs+=("$site/$site_file")
+        done < <(_fleet_docs_site_files)
+        outputs+=("$(_fleet_docs_site_workflow_path)")
+    fi
+
+    # The step that would carry a file depends on WHY it is not carried. With
+    # the key already on, "set fleet.carry_docs: true" is advice that cannot
+    # work — the folder itself was refused (found by the QA review, with
+    # docs.fleet_root.folder: "a/b").
+    local carry_on=false folder_reject=""
+    _fleet_carry_docs_enabled "$root" && carry_on=true
+    folder_reject="$(_fleet_docs_folder_reject_reason "$root" "$folder")"
+
+    local -a lines=()
+    local not_carried=0
+    for path in "${outputs[@]}"; do
+        [[ -f "$root/$path" ]] || continue
+        if [[ -n "${carried[$path]+set}" ]]; then
+            lines+=("  $path — carried by this root")
+            continue
+        fi
+        not_carried=$((not_carried + 1))
+        if [[ "$path" == "README.md" ]]; then
+            lines+=("  $path — NOT carried: add it to fleet.coordination_files")
+        elif [[ "$carry_on" != "true" ]]; then
+            lines+=("  $path — NOT carried: set fleet.carry_docs: true")
+        elif [[ "$path" == "$folder/"* && -n "$folder_reject" ]]; then
+            lines+=("  $path — NOT carried: fleet.carry_docs is on, but the folder '$folder' $folder_reject")
+        else
+            lines+=("  $path — NOT carried by this root")
+        fi
+    done
+    [[ ${#lines[@]} -gt 0 ]] || return 0
+    echo ""
+    echo "Fleet-root documentation at $root:"
+    printf '%s\n' "${lines[@]}"
+    if [[ "$not_carried" -gt 0 ]]; then
+        echo "$not_carried of these are in no commit of this root. 'manifest ship fleet manager' commits only what the root carries; the keys above go in manifest.fleet.config.yaml."
+    else
+        echo "'manifest ship fleet manager -y' commits them."
+    fi
 }
 
 fleet_docs_run_per_service() {
@@ -355,8 +445,20 @@ fleet_docs_run() {
         echo "Release type: $release_type"
         if [[ "$do_fleet_root" == "true" ]]; then
             local fleet_root_folder
-            fleet_root_folder=$(get_fleet_config_value "docs_fleet_root_folder" "$MANIFEST_CLI_FLEET_DEFAULT_DOCS_FLEET_ROOT_FOLDER")
+            fleet_root_folder=$(_fleet_docs_root_folder "$MANIFEST_CLI_FLEET_ROOT")
             echo "Would write:   fleet-root docs in $MANIFEST_CLI_FLEET_ROOT/$fleet_root_folder/"
+            # Say what happens to an index that is already there (TRACKER
+            # §3(a)): the preview used to promise a write and say nothing of
+            # the whole-file replacement behind it.
+            case "$(_manifest_docs_fleet_index_state "$MANIFEST_CLI_FLEET_ROOT/$fleet_root_folder/INDEX.md" 2>/dev/null)" in
+                ours)    echo "Would replace: $fleet_root_folder/INDEX.md (generated by Manifest)" ;;
+                foreign) echo "Would keep:    $fleet_root_folder/INDEX.md (hand-written; never replaced)" ;;
+            esac
+            if _fleet_docs_root_site_explicit "$MANIFEST_CLI_FLEET_ROOT"; then
+                echo "Would write:   the docs site and its Pages workflow (turned on in this root's config)"
+            else
+                echo "Would skip:    the docs site and Pages workflow (off at a fleet root unless docs.generate.site is set)"
+            fi
         else
             echo "Would skip:    fleet-root docs"
         fi
@@ -449,7 +551,7 @@ fleet_docs_status() {
     strategy=$(get_fleet_docs_strategy)
 
     local fleet_root_folder
-    fleet_root_folder=$(get_fleet_config_value "docs_fleet_root_folder" "$MANIFEST_CLI_FLEET_DEFAULT_DOCS_FLEET_ROOT_FOLDER")
+    fleet_root_folder=$(_fleet_docs_root_folder "$MANIFEST_CLI_FLEET_ROOT")
 
     local fleet_root_detail
     fleet_root_detail=$(get_fleet_config_value "docs_fleet_root_detail_level" "$MANIFEST_CLI_FLEET_DEFAULT_DOCS_FLEET_ROOT_DETAIL_LEVEL")
