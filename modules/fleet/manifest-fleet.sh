@@ -726,9 +726,29 @@ _MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END='# <<< manifest carried documentation'
 _fleet_gitignore_block_of() {
     [[ -f "$1" ]] || return 0
     BEGIN_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" END_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" awk '
-        $0 == ENVIRON["BEGIN_MARK"] { in_block = 1 }
-        in_block { print }
-        in_block && $0 == ENVIRON["END_MARK"] { exit }
+        { line[NR] = $0 }
+        END {
+            open = 0
+            for (i = 1; i <= NR; i++) {
+                if (line[i] == ENVIRON["BEGIN_MARK"] && !open) open = i
+                else if (open && line[i] == ENVIRON["END_MARK"]) {
+                    for (j = open; j <= i; j++) print line[j]
+                    exit
+                }
+            }
+        }
+    ' "$1"
+}
+
+# True when FILE opens the carried-documentation block and never closes it. Such
+# a file is the operator's from the marker down, and Manifest writes nothing to
+# it at all until the closing line is back.
+_fleet_gitignore_block_is_truncated() {
+    [[ -f "$1" ]] || return 1
+    BEGIN_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" END_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" awk '
+        $0 == ENVIRON["BEGIN_MARK"] && !open { open = 1; next }
+        open && $0 == ENVIRON["END_MARK"] { open = 0 }
+        END { exit (open ? 0 : 1) }
     ' "$1"
 }
 
@@ -737,11 +757,31 @@ _fleet_gitignore_block_of() {
 # untouched — this is the one write Manifest makes to a .gitignore the operator
 # has edited, and it touches only the lines between its own two markers.
 _fleet_gitignore_with_block() {
+    #
+    # Only CLOSED blocks are replaced. With an opening marker that is never
+    # closed the text comes back exactly as it went in — nothing replaced,
+    # nothing appended — because every line below that marker is the operator's.
     BLOCK="$1" BEGIN_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" END_MARK="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" awk '
-        $0 == ENVIRON["BEGIN_MARK"] { if (ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"]; in_block = 1; seen = 1; next }
-        in_block { if ($0 == ENVIRON["END_MARK"]) in_block = 0; next }
-        { print }
-        END { if (!seen && ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"] }
+        { line[NR] = $0 }
+        END {
+            open = 0; blocks = 0
+            for (i = 1; i <= NR; i++) {
+                if (line[i] == ENVIRON["BEGIN_MARK"] && !open) open = i
+                else if (open && line[i] == ENVIRON["END_MARK"]) {
+                    blocks++
+                    if (blocks == 1) first = open
+                    for (j = open; j <= i; j++) drop[j] = 1
+                    open = 0
+                }
+            }
+            if (open) { for (i = 1; i <= NR; i++) print line[i]; exit }
+            for (i = 1; i <= NR; i++) {
+                if (blocks && i == first && ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"]
+                if (i in drop) continue
+                print line[i]
+            }
+            if (!blocks && ENVIRON["BLOCK"] != "") print ENVIRON["BLOCK"]
+        }
     '
 }
 
@@ -967,12 +1007,29 @@ _fleet_gitignore_normalize() {
     # The carried-documentation block is dropped whole, markers included. It
     # is Manifest's own and is regenerated from config on every render, so two
     # files that differ only in that block differ in nothing an operator wrote.
+    #
+    # A block is the lines from a begin marker to the NEXT end marker. A begin
+    # marker with no end marker after it is NOT a block: everything below it is
+    # the operator's, and reading it as Manifest's — which the first cut did —
+    # made such a file compare equal to canonical, be rewritten whole, and lose
+    # every line after the marker (found by the steward's third pass, with an
+    # operator's own exclusion deleted and the excluded file committed). So the
+    # lines are held and only a CLOSED block is dropped.
     awk -v fixed="$fixed_pat" -v begin="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" -v end="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" '
         BEGIN { n = split(fixed, a, "|"); for (i = 1; i <= n; i++) keep["!/" a[i]] = 1 }
-        $0 == begin { in_block = 1; next }
-        in_block { if ($0 == end) in_block = 0; next }
-        /^!\// { if (!($0 in keep)) next }
-        { print }
+        { line[NR] = $0 }
+        END {
+            open = 0
+            for (i = 1; i <= NR; i++) {
+                if (line[i] == begin && !open) open = i
+                else if (open && line[i] == end) { for (j = open; j <= i; j++) drop[j] = 1; open = 0 }
+            }
+            for (i = 1; i <= NR; i++) {
+                if (i in drop) continue
+                if (line[i] ~ /^!\// && !(line[i] in keep)) continue
+                print line[i]
+            }
+        }
     '
 }
 
@@ -1009,11 +1066,22 @@ _fleet_gitignore_variable_include_names() {
     # Re-includes inside the carried-documentation block are NOT carried
     # forward: the block is rendered from config, so carrying its lines would
     # keep the subtree exposed after `fleet.carry_docs` is switched off.
+    # Only a CLOSED block is skipped; see _fleet_gitignore_normalize.
     awk -v fixed="$fixed_pat" -v begin="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" -v end="$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" '
         BEGIN { n = split(fixed, a, "|"); for (i = 1; i <= n; i++) keep["!/" a[i]] = 1 }
-        $0 == begin { in_block = 1; next }
-        in_block { if ($0 == end) in_block = 0; next }
-        /^!\// { if (!($0 in keep)) { sub(/^!\//, ""); if (!($0 in seen)) { seen[$0] = 1; print } } }
+        { line[NR] = $0 }
+        END {
+            open = 0
+            for (i = 1; i <= NR; i++) {
+                if (line[i] == begin && !open) open = i
+                else if (open && line[i] == end) { for (j = open; j <= i; j++) drop[j] = 1; open = 0 }
+            }
+            for (i = 1; i <= NR; i++) {
+                if (i in drop) continue
+                l = line[i]
+                if (l ~ /^!\// && !(l in keep)) { sub(/^!\//, "", l); if (!(l in seen)) { seen[l] = 1; print l } }
+            }
+        }
     ' "$file"
 }
 
@@ -1047,6 +1115,12 @@ _fleet_gitignore_decision() {
 
     if grep -q 'coordination repo .gitignore (ALLOWLIST model)' "$gitignore_file" 2>/dev/null \
        && grep -qxF '/*' "$gitignore_file" 2>/dev/null; then
+        # An opening block marker with no closing one: never written, in any
+        # arm. Decided first, so no comparison below can read the operator's
+        # lines under that marker as Manifest's.
+        if _fleet_gitignore_block_is_truncated "$gitignore_file"; then
+            echo "preserved-stale"; return 0
+        fi
         # BOTH comparisons are against canonical rendered WITH the names the
         # file already carries. Using the bare canonical for the `current` test
         # made convergence non-idempotent: an additively converged file carries
@@ -1184,6 +1258,9 @@ create_fleet_gitignore() {
         preserved-stale)
             local want
             want="$(_fleet_root_version_name "$fleet_root")"
+            if _fleet_gitignore_block_is_truncated "$gitignore_file" && declare -F log_warning >/dev/null 2>&1; then
+                log_warning "Fleet root .gitignore opens Manifest's carried-documentation block and never closes it, so nothing in the file was changed. Put the closing line back ('$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END'), or delete the opening one."
+            fi
             if declare -F log_warning >/dev/null 2>&1; then
                 # `preserved-stale` means "the managed block was edited", which
                 # is NOT the same as "the version line is missing" — the first
@@ -4243,7 +4320,7 @@ _fleet_root_commit_coordination() {
     key_hits="$(_fleet_root_key_material_hits "$root" index "${staged_names[@]}")"
     if [[ -n "$key_hits" ]]; then
         log_error "Fleet-root commit ABORTED: private key material (a PEM, OpenPGP or PuTTY header) in: $key_hits"
-        log_error "Nothing was committed. Remove the key from the file, or keep the file out of what this root carries."
+        log_error "Nothing was committed. Remove the key from the file, or keep the file out of what this root carries. If the file was only renamed and edited, commit the rename on its own first: unchanged bytes HEAD already holds are not refused."
         if [[ ${#staged_by_run[@]} -gt 0 ]]; then
             git -C "$root" reset -q -- "${staged_by_run[@]}" >/dev/null 2>&1 || true
         fi

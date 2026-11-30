@@ -934,3 +934,56 @@ previewed_names() { sed -n 's/^  - fleet root: would commit //p' <<<"$1" | tr ',
     grep -qxF "docs/new-name.md" <<<"$(tracked)"
     refute grep -qxF "docs/old-name.md" <<<"$(tracked)"
 }
+
+# ---------------------------------------------------------------------------
+# Found by the steward's THIRD pass: a block that has lost its closing marker.
+# ---------------------------------------------------------------------------
+
+@test "a .gitignore whose documentation block has lost its closing marker is never rewritten, and nothing under it is lost" {
+    # Read as a block-to-end-of-file, the operator's own lines below the marker
+    # vanished from the comparison, the file compared equal to canonical and was
+    # regenerated — deleting an exclusion and committing the file it excluded.
+    mk_fleet on
+    doc docs/a.md
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    printf '/docs/private/\n' >> "$FLEET/.gitignore"
+    sed -i.bak '/^# <<< manifest carried documentation$/d' "$FLEET/.gitignore"
+    rm -f "$FLEET/.gitignore.bak"
+    git -C "$FLEET" add -- .gitignore
+    git -C "$FLEET" commit -q -m "operator edit"
+    local before; before="$(cat "$FLEET/.gitignore")"
+    doc docs/private/plan.md
+    doc docs/b.md
+
+    [ "$(_fleet_gitignore_decision "$FLEET")" = "preserved-stale" ]
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"opens Manifest's carried-documentation block and never closes it"* ]]
+    [ "$(cat "$FLEET/.gitignore")" = "$before" ]
+    refute grep -qxF "docs/private/plan.md" <<<"$(tracked)"
+    # POSITIVE CONTROL: the run still commits what the file as written allows.
+    grep -qxF "docs/b.md" <<<"$(tracked)"
+}
+
+@test "the block helpers treat an unclosed block as the operator's text: nothing replaced, nothing appended, nothing skipped" {
+    local f="$SCRATCH/trunc.gitignore" closed="$SCRATCH/closed.gitignore"
+    printf '%s\n' '/*' "$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" '!/docs/' '!/KEEP.md' '/docs/private/' > "$f"
+    printf '%s\n' '/*' "$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_BEGIN" '!/docs/' "$_MANIFEST_CLI_FLEET_GITIGNORE_DOCS_END" '!/KEEP.md' > "$closed"
+
+    _fleet_gitignore_block_is_truncated "$f"
+    run _fleet_gitignore_block_is_truncated "$closed"
+    [ "$status" -ne 0 ]
+
+    [ "$(_fleet_gitignore_with_block "NEW" < "$f")" = "$(cat "$f")" ]
+    [ -z "$(_fleet_gitignore_block_of "$f")" ]
+    # The lines under the open marker are seen: KEEP.md is carried forward and
+    # the exclusion survives normalisation.
+    [[ "$(_fleet_gitignore_variable_include_names "$f")" == *"KEEP.md"* ]]
+    grep -qxF '/docs/private/' <<<"$(_fleet_gitignore_normalize < "$f")"
+
+    # CONTROL: a closed block IS replaced in place, and its lines are skipped.
+    [ "$(_fleet_gitignore_with_block "NEW" < "$closed")" = "$(printf '%s\n' '/*' 'NEW' '!/KEEP.md')" ]
+    [ "$(_fleet_gitignore_variable_include_names "$closed")" = "KEEP.md" ]
+    refute grep -qF 'docs' <<<"$(_fleet_gitignore_normalize < "$closed")"
+}
