@@ -63,6 +63,27 @@ teardown() {
     [[ "$output" == *"deploy-secret.txt"* ]]
 }
 
+@test "positive control: an OpenPGP private key block is detected" {
+    # The armor header ends "PRIVATE KEY BLOCK-----", which the pattern read as
+    # clean until `( BLOCK)?` was added: an exported GnuPG secret key passed.
+    printf -- '-----BEGIN PGP %s KEY BLOCK-----\n\nlQOYBGXfake\n-----END PGP %s KEY BLOCK-----\n' \
+        'PRIVATE' 'PRIVATE' > exported-secret.asc
+
+    run check_key_material "$MANIFEST_CLI_PROJECT_ROOT"
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"exported-secret.asc"* ]]
+}
+
+@test "CONTROL: an OpenPGP PUBLIC key block is not key material" {
+    printf -- '-----BEGIN PGP %s KEY BLOCK-----\n\nmQENBGXfake\n-----END PGP %s KEY BLOCK-----\n' \
+        'PUBLIC' 'PUBLIC' > exported-public.asc
+
+    run check_key_material "$MANIFEST_CLI_PROJECT_ROOT"
+
+    [ "$status" -eq 0 ]
+}
+
 @test "positive control: a PuTTY key already TRACKED is detected (the pre-block case)" {
     _putty_file credentials.json
     git add credentials.json

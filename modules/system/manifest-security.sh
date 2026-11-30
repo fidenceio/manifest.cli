@@ -385,7 +385,10 @@ check_actual_pii() {
 # match itself, so this module is safe under its own scan. Hits are printed
 # by path. Returns 1 on a hit, 2 if the scan could not run, 0 otherwise;
 # outside a git repository it says so and passes, like check_git_tracking.
-_MANIFEST_CLI_KEY_MATERIAL_PATTERN='-----BEGIN [A-Z ]*PRIVATE KEY-----|PuTTY-User-Key-File-[0-9]+:'
+# `( BLOCK)?` is the OpenPGP armor header, which ends "PRIVATE KEY BLOCK-----":
+# without it an exported GnuPG secret key was read as clean (found by the
+# pre-commit steward review of the fleet-root scan, which shares this pattern).
+_MANIFEST_CLI_KEY_MATERIAL_PATTERN='-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:'
 
 # NUL-separated paths of one scan set, relative to the repo top level.
 #   tracked  — `git ls-files`: what is already in the index.
