@@ -654,6 +654,74 @@ tracked() { git -C "$FLEET" ls-files; }
     [ -z "$(git -C "$FLEET" status --porcelain -- docs)" ]
 }
 
+# --- content: no private key is committed from a fleet root ----------------------
+
+# A PEM header assembled at runtime, so this file holds no key material of its
+# own for the repo's scan to find.
+pem_header() { printf -- '-----BEGIN %s KEY-----\n' "PRIVATE"; }
+
+@test "a document holding a private key is refused by the preview and by the apply, and nothing is committed" {
+    mk_fleet on
+    doc docs/ok.md
+    { echo "# Notes"; pem_header; echo "MIIB..."; } > "$FLEET/docs/NOTES.md"
+    local before; before="$(root_head)"
+
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"'-y' would REFUSE before any commit: private key material"* ]]
+    [[ "$output" == *"docs/NOTES.md"* ]]
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: private key material"* ]]
+    [ "$(root_head)" = "$before" ]
+    [ -z "$(git -C "$FLEET" diff --cached --name-only)" ]
+
+    # POSITIVE CONTROL: the same root without the header commits both files.
+    echo "# Notes" > "$FLEET/docs/NOTES.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    grep -qxF "docs/NOTES.md" <<<"$(tracked)"
+}
+
+@test "the stager refuses key material on its own, for every caller, and undoes only its own staging" {
+    mk_fleet on
+    doc docs/ok.md
+    pem_header > "$FLEET/docs/key-notes.md"
+    local before; before="$(root_head)"
+
+    run _fleet_root_commit_coordination "$FLEET" "chore(fleet): test"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ABORTED: private key material (a PEM, OpenPGP or PuTTY header) in: docs/key-notes.md"* ]]
+    [ "$(root_head)" = "$before" ]
+    [ -z "$(git -C "$FLEET" diff --cached --name-only)" ]
+}
+
+@test "a declared coordination file holding a key is refused too: the scan is not a documents-only rule" {
+    mk_fleet off
+    printf '  coordination_files:\n    - NOTES.md\n' >> "$FLEET/manifest.fleet.config.yaml"
+    pem_header > "$FLEET/NOTES.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"private key material"* ]]
+    refute grep -qxF "NOTES.md" <<<"$(tracked)"
+}
+
+@test "CONTROL: a key HEAD already holds does not block the root — it was pushed long ago" {
+    # The repo path's rule, kept: refusing here would freeze every root that
+    # committed a fixture key before this check existed.
+    mk_fleet on
+    mkdir -p "$FLEET/docs"
+    pem_header > "$FLEET/docs/old.md"
+    git -C "$FLEET" add -f docs/old.md
+    git -C "$FLEET" commit -q -m "before the scan"
+    echo "more" >> "$FLEET/docs/old.md"
+    doc docs/ok.md
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    grep -qxF "docs/ok.md" <<<"$(tracked)"
+}
+
 # --- the docs site at a carrying root --------------------------------------------
 
 @test "a carried docs site is its own five files and the workflow, never the folder" {
@@ -823,4 +891,46 @@ previewed_names() { sed -n 's/^  - fleet root: would commit //p' <<<"$1" | tr ',
     for f in docs/id_ed25519.pub.md docs/server.pem.backup.txt docs/prod.env.2024.md; do
         git -C "$FLEET" check-ignore -q -- "$f" || { echo "git offers $f" >&2; return 1; }
     done
+}
+
+@test "an OpenPGP private key block is key material too" {
+    mk_fleet on
+    doc docs/ok.md
+    printf -- '-----BEGIN PGP %s KEY BLOCK-----\n\nlQOYBF...\n' "PRIVATE" > "$FLEET/docs/pgp.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"private key material"* ]]
+    [[ "$output" == *"docs/pgp.md"* ]]
+    refute grep -qxF "docs/pgp.md" <<<"$(tracked)"
+}
+
+@test "a SECOND key added to a file that already holds one is refused: the test is a count, not a yes or no" {
+    mk_fleet on
+    mkdir -p "$FLEET/docs"
+    pem_header > "$FLEET/docs/keys.md"
+    git -C "$FLEET" add -f docs/keys.md
+    git -C "$FLEET" commit -q -m "before the scan"
+    # CONTROL first: an edit that adds no key is not refused.
+    echo "a note" >> "$FLEET/docs/keys.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+
+    pem_header >> "$FLEET/docs/keys.md"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"private key material"* && "$output" == *"docs/keys.md"* ]]
+}
+
+@test "CONTROL: renaming a file whose key HEAD already holds is not a new key" {
+    mk_fleet on
+    mkdir -p "$FLEET/docs"
+    pem_header > "$FLEET/docs/old-name.md"
+    git -C "$FLEET" add -f docs/old-name.md
+    git -C "$FLEET" commit -q -m "before the scan"
+    mv "$FLEET/docs/old-name.md" "$FLEET/docs/new-name.md"
+
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    grep -qxF "docs/new-name.md" <<<"$(tracked)"
+    refute grep -qxF "docs/old-name.md" <<<"$(tracked)"
 }

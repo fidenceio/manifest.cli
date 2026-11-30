@@ -3849,6 +3849,51 @@ _fleet_root_pending_paths() {
     return 0
 }
 
+# The paths among "$@" whose content NEWLY carries a private-key header,
+# space-joined on stdout. The repo ship has refused such a commit since §2(a);
+# the fleet root's commit ran no content scan at all, and `fleet.carry_docs`
+# widens what that commit pushes — to a folder of prose, where a pasted key is
+# exactly the accident to expect (found by the project-coordinator review,
+# reproduced with a docs/NOTES.md). Same pattern, same rule as the repo path: a
+# key HEAD already holds has been pushed, so it is not a reason to refuse.
+#   $1 root   $2 "index" (what is staged) | "worktree" (what would be)
+_fleet_root_key_material_hits() {
+    local root="$1" source="$2"; shift 2
+    local pattern="${_MANIFEST_CLI_KEY_MATERIAL_PATTERN:-}"
+    [[ -n "$pattern" ]] || return 0
+    local path count head_count blob hits="" head_blobs=""
+    for path in "$@"; do
+        count=0
+        if [[ "$source" == "index" ]]; then
+            git -C "$root" cat-file -e ":./$path" 2>/dev/null || continue
+            count="$(git -C "$root" show ":./$path" 2>/dev/null | grep -c -E -- "$pattern" || true)"
+            blob="$(git -C "$root" rev-parse ":./$path" 2>/dev/null || true)"
+        else
+            [[ -f "$root/$path" ]] || continue
+            count="$(grep -c -E -- "$pattern" "$root/$path" 2>/dev/null || true)"
+            blob="$(git -C "$root" hash-object -- "$root/$path" 2>/dev/null || true)"
+        fi
+        [[ "$count" =~ ^[0-9]+$ && "$count" -gt 0 ]] || continue
+        # Already pushed, by COUNT: HEAD's copy of this path holds at least as
+        # many headers. A count, not a yes/no — a file that already held one
+        # key took a second, different one without a word (steward, round 2).
+        head_count=0
+        if git -C "$root" cat-file -e "HEAD:./$path" 2>/dev/null; then
+            head_count="$(git -C "$root" show "HEAD:./$path" 2>/dev/null | grep -c -E -- "$pattern" || true)"
+        fi
+        [[ "$head_count" =~ ^[0-9]+$ ]] || head_count=0
+        [[ "$count" -le "$head_count" ]] && continue
+        # Already pushed, by CONTENT: the same bytes sit in HEAD under another
+        # name. A rename of a file whose key HEAD holds is not a new key.
+        if [[ -n "$blob" ]]; then
+            [[ -n "$head_blobs" ]] || head_blobs="$(git -C "$root" ls-tree -r HEAD 2>/dev/null | awk '{ print $3 }')"
+            grep -qxF -- "$blob" <<<"$head_blobs" && continue
+        fi
+        hits="${hits:+$hits }$path"
+    done
+    printf '%s' "$hits"
+}
+
 # "a,b,c" for up to four names; "a,b,c and N more" beyond that. A root that
 # carries documentation can commit dozens of files at once, and a commit
 # subject is not the place to list them.
@@ -4189,6 +4234,20 @@ _fleet_root_commit_coordination() {
     # whatever git and its hooks say (§82).
     if [[ ${#staged_names[@]} -eq 0 ]]; then
         return 3
+    fi
+
+    # Content, last: nothing with a private-key header newly in it is committed
+    # from a fleet root. The manager's plan refuses the same thing before any
+    # write; this is the check that holds for every caller.
+    local key_hits
+    key_hits="$(_fleet_root_key_material_hits "$root" index "${staged_names[@]}")"
+    if [[ -n "$key_hits" ]]; then
+        log_error "Fleet-root commit ABORTED: private key material (a PEM, OpenPGP or PuTTY header) in: $key_hits"
+        log_error "Nothing was committed. Remove the key from the file, or keep the file out of what this root carries."
+        if [[ ${#staged_by_run[@]} -gt 0 ]]; then
+            git -C "$root" reset -q -- "${staged_by_run[@]}" >/dev/null 2>&1 || true
+        fi
+        return 1
     fi
 
     local rc=0
@@ -4693,6 +4752,13 @@ _fleet_manager_run() {
     fi
     if [[ "$is_repo" == "true" && -z "$branch" ]]; then
         refusals+=("the coordination root is on a detached HEAD — check out a branch first")
+    fi
+    if [[ "$is_repo" == "true" && ${#to_commit[@]} -gt 0 ]]; then
+        local key_hits
+        key_hits="$(_fleet_root_key_material_hits "$root" worktree "${to_commit[@]}")"
+        if [[ -n "$key_hits" ]]; then
+            refusals+=("private key material (a PEM, OpenPGP or PuTTY header) in: $key_hits — remove the key from the file, or keep the file out of what this root carries")
+        fi
     fi
     if [[ -n "$pending" && "$bump_requested" == "true" ]]; then
         refusals+=("a fleet version stamp $pending is on disk and not committed — run without a bump word to land it, or discard it: git -C \"$root\" checkout -- $version_name")
