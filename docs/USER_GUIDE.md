@@ -531,6 +531,112 @@ Two more refusals are worth knowing about before you meet them:
 A refusal costs you only a rename. If you really need a file whose name matches one of
 these patterns, give it a name that does not match.
 
+### Carrying the fleet's documentation
+
+A fleet usually has documentation of its own: a platform overview, runbooks, diagrams.
+The root can carry one folder of it. Switch that on in the fleet config:
+
+```yaml
+# manifest.fleet.config.yaml
+fleet:
+  name: "my-fleet"
+  carry_docs: true
+```
+
+`manifest init fleet` writes this line into a new config. An existing root does not
+carry documentation until you add the line yourself. Upgrading Manifest never changes
+what a root commits.
+
+The folder is `docs/` at the root. If `docs.fleet_root.folder` names another folder,
+that folder is carried instead. It is the same folder `manifest docs fleet` writes
+into, so the two cannot disagree.
+
+With the key on, `manifest ship fleet manager` and a fleet release commit:
+
+- **The documents under that folder**, at any depth. A document is a file whose name
+  ends in `.md`, `.markdown`, `.mdx`, `.txt`, `.rst`, `.adoc`, `.pdf`, `.png`, `.jpg`,
+  `.jpeg`, `.gif`, `.svg` or `.webp`, in upper or lower case.
+- **The root `CHANGELOG.md`**, which `manifest docs fleet` writes when the fleet docs
+  strategy is `fleet-root` or `both`.
+- **A deleted document.** Remove a tracked document and the next commit removes it
+  from the root too.
+
+Everything else under the folder is left out, and Manifest tells you why:
+
+- any other file type, such as a `kustomization.yaml` in `docs/platform/`
+- a hidden file or folder, which is any name that starts with a dot
+- a name that looks like a secret, by the same rules as `fleet.coordination_files`.
+  A document extension does not change that: `server.pem.md` and `prod.env.txt` are
+  left out too.
+- a symbolic link
+- anything inside a nested Git repository
+- a file that a `.gitignore` inside the folder hides
+
+The folder itself is refused, and nothing in it is carried, when its name is a path
+(`docs/fleet`), when it starts with a dot, when it is a symbolic link or a Git
+repository of its own, or when it is or contains a member's path.
+
+File names are taken as Git spells them, so a name with an accent, a space or a quote
+is carried like any other.
+
+The root is still an allowlist. Manifest stages each document **by name**. If you stage
+a file under the folder that Manifest would not carry, the commit is refused, the same
+as for any other file outside the allowlist.
+
+Manifest adds a block to the root's `.gitignore` so that Git shows you exactly the
+files Manifest would add. Your own `git add .` at the root then stages nothing that
+Manifest would refuse. The block names each symbolic link and nested repository under
+the folder by path, so it changes when you add one. The block is Manifest's: it is
+rewritten when the config or those paths change, and removing `carry_docs` removes it.
+Rules you add outside the block are kept. If you have edited the rest of the file,
+Manifest leaves every one of your lines alone and updates only the lines between its
+two markers. A rule of yours that comes after the block can still hide a document; the
+preview does not list that document, and the report names the rule.
+
+If the root's config also turns on the docs site (`docs.generate.site: true`), the
+root carries the five files Manifest writes under `docs-site` and the Pages workflow.
+It does not carry anything else you put in that folder.
+
+Three more things to know:
+
+- **A file with a private key in it is refused.** This applies to everything the root
+  commits, with or without `carry_docs`. If a file about to be committed newly contains
+  a PEM, OpenPGP or PuTTY private-key header, the preview says `-y` would refuse, and
+  `-y` commits nothing. A key that an earlier commit already holds does not block the
+  root, and neither does renaming that file. Adding a second key to it does.
+- **A commit of documents alone does not stamp a fleet version.** A fleet version marks
+  a release of the members. A corrected typo is not one. The same goes for a change to
+  Manifest's own block in the `.gitignore`.
+- **`manifest revert fleet` takes the documents back too.** It checks the root out at
+  the commit a fleet release recorded, and the carried documents are part of that
+  commit.
+
+#### What the root is not carrying
+
+Every command that commits at the root ends by naming the paths it found there and
+will not commit, each with the step that would carry it. `manifest validate fleet`
+prints the same list. For example:
+
+```text
+  - fleet root: 3 path(s) here are NOT carried by this root:
+      docs/platform/PLATFORM.md — a document in the fleet docs folder, in no commit; set fleet.carry_docs: true in manifest.fleet.config.yaml to carry it
+      RUNBOOK.md — ignored here; add it to fleet.coordination_files in manifest.fleet.config.yaml to carry it
+      server.pem — ignored here, and cannot be declared: the name is key-material shaped
+```
+
+The list covers five things:
+
+- a tracked file that has changes and is not one the root carries
+- an untracked path that Git does not ignore
+- a document under the fleet docs folder, when the key is off; and a file under it
+  that is not eligible, when the key is on
+- a file you declared that a rule in a hand-written `.gitignore` hides, with the rule
+- an ordinary file at the top level of the root that the `.gitignore` hides
+
+It never lists a member, a nested repository or a hidden file, and each group stops at
+ten names. The list is information. It does not change the exit status, so a root with
+a file you left there on purpose keeps working.
+
 ### Adopt An Existing Workspace
 
 Use these commands to turn an existing folder of repositories into a fleet, or to
@@ -585,7 +691,10 @@ retry the manager after you fix a hook or a remote. It behaves the same way as t
 manager step of a normal fleet release:
 
 - It **stages files by allowlist name**. If a file outside the allowlist is already
-  staged, it refuses before it makes any commit.
+  staged, it refuses before it makes any commit. The preview says so too.
+- **The preview names every file the apply commits.** That includes a file on its first
+  commit, which is the commit that first publishes it.
+- It ends by naming [what the root is not carrying](#what-the-root-is-not-carrying).
 - It does **not** treat the root as a product. There is no `VERSION` bump, no tag, no
   GitHub Release, and no Homebrew update.
 - When `fleet.versioning` is not `none`, it stamps the fleet version file along with
@@ -898,6 +1007,18 @@ Manifest also builds a small documentation website for GitHub Pages. That is **o
 default**: it writes the site's source into the `docs-site` folder whenever it generates
 documentation, which includes every release. To turn it off, set
 `docs.generate.site: false`. See [DOCS_SITE.md](DOCS_SITE.md).
+
+`manifest docs fleet` treats the **fleet root** differently from a member repository:
+
+- **The website is off at a fleet root.** To have it there, set
+  `docs.generate.site: true` in `manifest.fleet.config.yaml`. Members keep the default.
+- **GitHub Pages is switched on only for a workflow the root commits.** That needs
+  `fleet.carry_docs: true` as well. Without it, Manifest writes the site and the
+  workflow and leaves the repository's Pages setting alone.
+- **A hand-written `docs/INDEX.md` at the root is never replaced.** Manifest replaces
+  only an index it generated. The preview says which it found.
+- **The run ends by listing what it wrote at the root** and whether the root carries
+  each file. See [Carrying the fleet's documentation](#carrying-the-fleets-documentation).
 
 ## Testing Manifest
 

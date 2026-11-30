@@ -189,22 +189,32 @@ only. No member is touched. The root gets none of the repo release steps: no `VE
 bump, no tag, no GitHub Release and no Homebrew update.
 
 1. Find the fleet root and load its config.
-2. Plan. This is a `read`. The plan lists the coordination files that are new or
-   changed. It says whether the allowlist `.gitignore` must be written, whether the
-   fleet version file will be stamped (only when `fleet.versioning` is not `none`), and
-   whether there is anything to push.
+2. Plan. This is a `read`. The plan lists every carried file that is new, changed or
+   deleted, read against the `.gitignore` as this run will leave it. It says whether
+   the allowlist `.gitignore` must be written, whether the fleet version file will be
+   stamped (only when `fleet.versioning` is not `none`, and never for a commit of
+   documents alone), and whether there is anything to push.
 3. Refuse before any write if a file outside the coordination allowlist is already
-   staged at the root, or if the root is on a detached `HEAD`.
+   staged at the root, if a file to be committed newly contains a private-key header,
+   or if the root is on a detached `HEAD`.
 4. Take the fleet lock. It is the same lock that `ship fleet` holds, because the last
    step of `ship fleet` writes the same root.
 5. Make sure the root is a Git repository that has the allowlist `.gitignore`.
 6. Stamp the fleet version file, if the plan said so.
-7. Stage the coordination files **by name**. Check that nothing else is staged. Commit.
+7. Stage the carried files **by name**. Check that nothing else is staged, and that no
+   staged file newly contains a private-key header. Commit.
 8. Push the current branch to `origin`, unless `--local` was given. A failed push is an
    error here, not a warning, because pushing is the purpose of the command.
+9. Name the paths at the root that were not carried, each with the step that would
+   carry it. This is a `read`, and it does not change the exit status. The preview ends
+   on the same list.
 
-The allowlist is a single list, `_fleet_coordination_files`. The `.gitignore` writer,
-the stager, and the check on the staged set all read it.
+What the root carries is a single list, `_fleet_carried_paths`. It is the coordination
+files (`_fleet_coordination_files`) followed by what `fleet.carry_docs` adds: the
+documents under the fleet docs folder, enumerated by name. The stager, the check on the
+staged set, the plan and the nothing-to-do test all read it. The `.gitignore` writer
+re-includes the coordination files by name and renders one managed block for the
+documentation.
 
 ## Homebrew Tap Transaction
 

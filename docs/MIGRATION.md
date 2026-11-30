@@ -12,7 +12,94 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## `manifest env` is removed: `init` sets up environment variables, and Manifest no longer edits your Dockerfile — the newest change; its release is the first CHANGELOG entry that mentions `status repo --env`
+## A fleet root can carry its documentation, and says what it is not carrying — the newest change; its release is the first CHANGELOG entry that mentions `carry_docs`
+
+**What changed.** Seven things at a fleet coordination root, and one in the key scan
+that every repo ship runs. Two can stop a commit that used to go through: the second
+and the last below. None of them makes an existing root commit anything it did not
+commit before.
+
+**A new key, `fleet.carry_docs`.**
+
+- *What changed.* With `fleet.carry_docs: true` in `manifest.fleet.config.yaml`, the
+  root commits the documents under its docs folder, staged by name. Documents only:
+  Markdown, text, PDF and images. `manifest init fleet` writes the key into a new
+  config.
+- *Who is affected.* Nobody, until they add the key. An existing root's `.gitignore`
+  and its next commit are the same as before the upgrade.
+- *What to do.* Add the key if you want the root to carry `docs/`. The rules are in the
+  [User Guide](USER_GUIDE.md#carrying-the-fleets-documentation).
+
+**A fleet root refuses to commit a new private key.**
+
+- *What changed.* The root's commit ran no check on file content. It now refuses when a
+  file it is about to commit newly contains a PEM, OpenPGP or PuTTY private-key header.
+  The preview says so, `-y` exits `1`, and nothing is committed. This is the same check a
+  repo ship has made since v62.2.0, and it applies with or without `fleet.carry_docs`.
+- *Who is affected.* A root that commits such a file through `fleet.coordination_files`.
+  A key that an earlier commit of the root already holds does not block anything.
+- *What to do.* Remove the key from the file, or stop declaring the file.
+
+**`manifest ship fleet manager` names what the root is not carrying.**
+
+- *What changed.* The preview and the apply end with a list of paths at the root that
+  will not be committed, each with the step that would carry it. `manifest ship fleet`
+  and `manifest validate fleet` print the same list. Before, the whole report could be
+  "nothing to commit or push" while the root held documents that no commit contained.
+- *What to do.* Read the list once. The exit status is unchanged.
+
+**The manager's preview now matches its apply.**
+
+- *What changed.* Two cases differed. A file declared under `fleet.coordination_files`
+  for the first time was committed by `-y` but missing from the preview, from the
+  commit subject and from the outcome line. And a root whose only pending change was a
+  hand-staged file outside the allowlist previewed as "nothing to commit or push" and
+  was then refused by `-y`. Both now agree.
+- *What to do.* Nothing. If a script reads the manager's commit subject, note that a
+  commit of more than four files now ends "and N more".
+
+**A commit of documents alone does not stamp a fleet version.**
+
+- *What changed.* This applies only with `fleet.carry_docs` on and a
+  `fleet.versioning` scheme other than `none`. A change to a coordination file still
+  stamps, as before.
+- *What to do.* To stamp anyway, give the bump word: `manifest ship fleet manager patch -y`.
+
+**At a fleet root, `manifest docs fleet` no longer writes the docs site by default.**
+
+- *What changed.* With the fleet docs strategy `fleet-root` or `both`, the run used to
+  write a `docs-site` folder and `.github/workflows/manifest-docs-pages.yml` at the
+  root, where no commit of the root ever carried them. With an `origin` remote and a
+  signed-in `gh`, it also asked GitHub to switch Pages on for that repository. It now
+  writes neither at a root. Member repositories are unchanged.
+- *Who is affected.* A fleet that uses the `fleet-root` or `both` strategy. The default
+  strategy is `per-service`, which never wrote at the root.
+- *What to do.* To keep the site at the root, set `docs.generate.site: true` in
+  `manifest.fleet.config.yaml`. Add `fleet.carry_docs: true` to have the root commit it;
+  Pages is switched on only then. Files an earlier run left at the root are not
+  removed.
+
+**A hand-written `docs/INDEX.md` at a fleet root is no longer replaced.**
+
+- *What changed.* `manifest docs fleet -y` replaced that file whole. At a root, the
+  `.gitignore` hides `docs/` from Git, so the old content was in no commit and could
+  not be restored. Manifest now replaces only an index that it generated, and the
+  preview says which it found.
+- *What to do.* Nothing. To have Manifest generate the index, move yours aside.
+
+The docs writer also no longer says that the docs site and Pages workflow "are
+committed". It says they were written, which is all it knows.
+
+**The key scan recognises an OpenPGP private key block.**
+
+- *What changed.* The scan that `manifest ship repo` and `manifest security` run looked
+  for PEM and PuTTY private-key headers. An exported GnuPG secret key begins
+  a `BEGIN PGP PRIVATE KEY BLOCK` line, which it did not match. It does now.
+- *Who is affected.* A repo whose next commit adds such a file: the ship refuses, as it
+  already did for a PEM key. A key block that is already tracked is named, not refused.
+- *What to do.* Take the key out of the repository.
+
+## `manifest env` is removed: `init` sets up environment variables, and Manifest no longer edits your Dockerfile — its release is the first CHANGELOG entry that mentions `status repo --env`
 
 **What changed.** The `manifest env` command group is gone. Its work now belongs to the
 commands it was part of. This is a breaking change.
