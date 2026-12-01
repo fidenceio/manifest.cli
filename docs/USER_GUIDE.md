@@ -629,12 +629,14 @@ The list covers five things:
 - a tracked file that has changes and is not one the root carries
 - an untracked path that Git does not ignore
 - a document under the fleet docs folder, when the key is off; and a file under it
-  that is not eligible, when the key is on
+  that is not eligible, when the key is on. A file the root's repository already
+  tracks is left out while it is unchanged, and listed again when you change it
 - a file you declared that a rule in a hand-written `.gitignore` hides, with the rule
 - an ordinary file at the top level of the root that the `.gitignore` hides
 
 It never lists a member, a nested repository or a hidden file, and each group stops at
-ten names. The list is information. It does not change the exit status, so a root with
+ten names. The number in the first line counts every path, including the ones a group
+left out. The list is information. It does not change the exit status, so a root with
 a file you left there on purpose keeps working.
 
 ### Adopt An Existing Workspace
