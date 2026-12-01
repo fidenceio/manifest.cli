@@ -4026,6 +4026,21 @@ _fleet_root_uncarried() {
         return 1
     }
 
+    # ONE cap and ONE summary row for all five sources. Each used to carry its
+    # own copy of both, and the header then counted a summary row as one path.
+    # `count` and `more` are this function's locals, reset before each source.
+    #   take: true when the path may be printed; it is counted either way.
+    #   rest: the "(and N more …)" row, with N in the second field as "+N" so
+    #         the printer can add the paths it stands for.
+    _fleet_uncarried_take() {
+        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); return 1; fi
+        count=$((count + 1))
+    }
+    _fleet_uncarried_rest() {
+        (( more > 0 )) && printf '%s\t%s\n' "(and $more more $1)" "+$more"
+        return 0
+    }
+
     local config_name="manifest.fleet.config.yaml"
     local carry_on=false folder="" folder_reject=""
     if declare -F _fleet_carry_docs_enabled >/dev/null 2>&1; then
@@ -4042,8 +4057,7 @@ _fleet_root_uncarried() {
         [[ -n "$path" && -z "${carried[$path]+set}" && -z "${listed[$path]+set}" ]] || continue
         _fleet_uncarried_is_member "$path" && continue
         listed["$path"]=1
-        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-        count=$((count + 1))
+        _fleet_uncarried_take || continue
         if [[ "$carry_on" != "true" && -n "$folder" && -z "$folder_reject" && "$path" == "$folder/"* ]]; then
             _fleet_docs_file_check "$path"
             if [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]]; then
@@ -4053,7 +4067,7 @@ _fleet_root_uncarried() {
         fi
         printf '%s\t%s\n' "$path" "tracked here and changed, but not a file this root carries; commit it with git yourself, or move it into a member"
     done < <(git -C "$root" diff --name-only -z 2>/dev/null | tr '\0' '\n')
-    (( more > 0 )) && printf '%s\t%s\n' "(and $more more tracked files with changes)" ""
+    _fleet_uncarried_rest "tracked files with changes"
 
     # When this run is about to WRITE the allowlist where none exists, "not
     # ignored" is true for one more moment only: afterwards everything outside
@@ -4079,11 +4093,10 @@ _fleet_root_uncarried() {
             [[ "$holds_carried" == "true" ]] && continue
         fi
         listed["$path"]=1
-        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-        count=$((count + 1))
+        _fleet_uncarried_take || continue
         printf '%s\t%s\n' "$path" "untracked and not ignored: git will show it, and this root will not commit it"
     done < <(git -C "$root" ls-files --others --exclude-standard --directory --no-empty-directory -z 2>/dev/null | tr '\0' '\n')
-    (( more > 0 )) && printf '%s\t%s\n' "(and $more more untracked paths)" ""
+    _fleet_uncarried_rest "untracked paths"
 
     # 3. The fleet documentation folder.
     if [[ -n "$folder" && -d "$root/$folder" ]]; then
@@ -4096,10 +4109,29 @@ _fleet_root_uncarried() {
             while IFS= read -r -d '' nested; do
                 nested_repos+=("$nested")
             done < <(_fleet_docs_nested_repos "$root/$folder")
+            # What the root's repository already tracks under the folder (its
+            # index), read ONCE. A tracked file whose working copy changed is
+            # source 1's line; one that has not changed is in the repository
+            # and is not left behind. The on-arm used to name every such file
+            # on every run: a schema committed by hand could never leave the
+            # report.
+            #
+            # `staged` is what the index holds that HEAD does not. Source 1
+            # compares the working copy with the index, so a change that is
+            # staged and not committed is invisible to it; in the on-arm such a
+            # file is named here, as it was before the tracked set existed.
+            local -A tracked=() staged=()
+            while IFS= read -r -d '' rel; do
+                [[ -n "$rel" ]] && tracked["$rel"]=1
+            done < <(git -C "$root" ls-files -z -- "$folder" 2>/dev/null)
+            while IFS= read -r -d '' rel; do
+                [[ -n "$rel" ]] && staged["$rel"]=1
+            done < <(git -C "$root" diff --cached --name-only -z -- "$folder" 2>/dev/null)
             count=0; more=0
             while IFS= read -r -d '' file; do
                 rel="${file#"$root"/}"
                 [[ -z "${listed[$rel]+set}" ]] || continue
+                [[ -n "${tracked[$rel]+set}" && ( "$carry_on" != "true" || -z "${staged[$rel]+set}" ) ]] && continue
                 skip=false
                 for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
                     [[ "$file" == "$nested"* ]] && { skip=true; break; }
@@ -4115,21 +4147,18 @@ _fleet_root_uncarried() {
                     # Hidden files are tool state far more often than documents.
                     [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is hidden"* ]] && continue
                     listed["$rel"]=1
-                    if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-                    count=$((count + 1))
+                    _fleet_uncarried_take || continue
                     printf '%s\t%s\n' "$rel" "in the carried folder, but $_MANIFEST_CLI_FLEET_NAME_CHECK_REASON"
                 else
                     # Off: name the documents that would be carried, and that
                     # no commit holds, with the one key that carries them.
                     [[ -L "$file" || -n "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] && continue
-                    git -C "$root" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
                     listed["$rel"]=1
-                    if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-                    count=$((count + 1))
+                    _fleet_uncarried_take || continue
                     printf '%s\t%s\n' "$rel" "a document in the fleet docs folder, in no commit; set fleet.carry_docs: true in $config_name to carry it"
                 fi
             done < <(find "$root/$folder" \( -type f -o -type l \) -print0 2>/dev/null | LC_ALL=C sort -z)
-            (( more > 0 )) && printf '%s\t%s\n' "(and $more more files under $folder/)" ""
+            _fleet_uncarried_rest "files under $folder/"
             if [[ "$carry_on" == "true" ]]; then
                 for nested in ${nested_repos[@]+"${nested_repos[@]}"}; do
                     printf '%s\t%s\n' "${nested#"$root"/}" "in the carried folder, but is a nested git repository; nothing inside it is carried"
@@ -4157,12 +4186,11 @@ _fleet_root_uncarried() {
             ignored_by="$(git -C "$root" check-ignore -v -- "$path" 2>/dev/null)" || continue
             [[ -n "$ignored_by" ]] || continue
             listed["$path"]=1
-            if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-            count=$((count + 1))
+            _fleet_uncarried_take || continue
             ignored_by="${ignored_by%%$'\t'*}"
             printf '%s\t%s\n' "$path" "set to be carried, but ignored by ${ignored_by%:*} (rule '${ignored_by##*:}'); remove that rule or the file is never committed"
         done
-        (( more > 0 )) && printf '%s\t%s\n' "(and $more more declared files a rule hides)" ""
+        _fleet_uncarried_rest "declared files a rule hides"
     fi
 
     # 5. Ordinary files at the top level that the root's ignore rules hide.
@@ -4179,8 +4207,7 @@ _fleet_root_uncarried() {
             git -C "$root" check-ignore -q -- "$name" 2>/dev/null || continue
         fi
         listed["$name"]=1
-        if (( count >= _MANIFEST_CLI_FLEET_UNCARRIED_CAP )); then more=$((more + 1)); continue; fi
-        count=$((count + 1))
+        _fleet_uncarried_take || continue
         reject="$(_fleet_coordination_name_reject_reason "$name" "" "$root")"
         if [[ -n "$reject" ]]; then
             printf '%s\t%s\n' "$name" "ignored here, and cannot be declared: the name $reject"
@@ -4188,9 +4215,9 @@ _fleet_root_uncarried() {
             printf '%s\t%s\n' "$name" "ignored here; add it to fleet.coordination_files in $config_name to carry it"
         fi
     done
-    (( more > 0 )) && printf '%s\t%s\n' "(and $more more ignored files at the root)" ""
+    _fleet_uncarried_rest "ignored files at the root"
 
-    unset -f _fleet_uncarried_is_member
+    unset -f _fleet_uncarried_is_member _fleet_uncarried_take _fleet_uncarried_rest
     return 0
 }
 
@@ -4202,18 +4229,29 @@ _fleet_root_report_uncarried() {
     local rows
     rows="$(_fleet_root_uncarried "$root" "$decision")"
     [[ -n "$rows" ]] || return 0
-    local total
-    total="$(grep -c . <<<"$rows")"
-    echo "  - fleet root: $total path(s) here are NOT carried by this root:"
-    local path why
+    # The header counts PATHS. A "(and N more …)" row stands for N of them; it
+    # was counted as one, so thirteen schemas and a README were "12 path(s)".
+    #
+    # Only a row SHAPED like the summary is read as one. Rows are lines and
+    # fields are tabs, so a file name holding a tab and a line break arrives as
+    # two rows, and the first can end in "+500" — or in "+08", which is not an
+    # octal number and stopped the run. Hence the shape test, the digit limit
+    # and the explicit base. A name written to imitate the whole summary row
+    # could still add to the count; it cannot stop the run.
+    local total=0 path why
+    local -a lines=()
     while IFS=$'\t' read -r path why; do
         [[ -n "$path" ]] || continue
-        if [[ -n "$why" ]]; then
-            echo "      $path — $why"
+        if [[ "$path" == "(and "*" more "*")" && "$why" =~ ^\+([0-9]{1,9})$ ]]; then
+            total=$((total + 10#${BASH_REMATCH[1]}))
+            lines+=("      $path")
         else
-            echo "      $path"
+            total=$((total + 1))
+            lines+=("      $path${why:+ — $why}")
         fi
     done <<<"$rows"
+    echo "  - fleet root: $total path(s) here are NOT carried by this root:"
+    printf '%s\n' "${lines[@]}"
     return 0
 }
 

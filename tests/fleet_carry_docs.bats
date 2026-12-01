@@ -226,6 +226,115 @@ tracked() { git -C "$FLEET" ls-files; }
     _fleet_docs_file_check $'docs/a\nb.md';    [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "has a line break in its name" ]]
 }
 
+@test "the per-file rule reads the type list the .gitignore block renders, not a copy of it" {
+    # CONTROL: with the shipped list a schema is refused.
+    _fleet_docs_file_check "docs/k.yaml"
+    [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is not a document type"* ]]
+    # An extension is ONE list entry. Two entries side by side are not a type:
+    # a membership test over the joined list accepted these, and a root then
+    # committed `values.txt rst`.
+    local two
+    for two in "docs/x.rst adoc" "docs/dump.png jpg" "docs/a.md markdown" "docs/values.txt rst"; do
+        _fleet_docs_file_check "$two"
+        [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is not a document type"* ]] || { echo "accepted: $two" >&2; return 1; }
+    done
+    # One list: change it and the rule follows. The rule used to hold a literal
+    # second copy, which kept refusing here.
+    _fleet_docs_extensions() { printf '%s\n' md yaml; }
+    _MANIFEST_CLI_FLEET_DOCS_EXTENSIONS=""
+    _fleet_docs_file_check "docs/k.yaml"
+    [ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]
+    _fleet_docs_file_check "docs/k.json"
+    [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is not a document type"* ]]
+    # A type taken off the list is taken off the rule too.
+    _fleet_docs_file_check "docs/k.txt"
+    [[ "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" == "is not a document type"* ]]
+}
+
+@test "a file a commit of the root already holds, unchanged, is not reported; edited, it is" {
+    mk_fleet on
+    doc docs/ok.md
+    doc docs/contracts/api.yaml "a: 1"
+    doc docs/contracts/new.yaml "b: 2"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    git -C "$FLEET" add -f docs/contracts/api.yaml
+    git -C "$FLEET" commit -qm "schema, by hand"
+
+    run fleet_ship_manager --dry-run
+    # POSITIVE CONTROL: the report ran, and names the schema no commit holds.
+    [[ "$output" == *"docs/contracts/new.yaml — in the carried folder, but is not a document type"* ]]
+    [[ "$output" == *"1 path(s) here are NOT carried by this root"* ]]
+    refute grep -qF "docs/contracts/api.yaml" <<<"$output"
+
+    echo "a: 2" > "$FLEET/docs/contracts/api.yaml"
+    run fleet_ship_manager --dry-run
+    [[ "$output" == *"docs/contracts/api.yaml — tracked here and changed"* ]]
+    [[ "$output" == *"2 path(s) here are NOT carried by this root"* ]]
+}
+
+@test "a staged change under the carried folder is named, though the file is tracked" {
+    mk_fleet on
+    doc docs/ok.md
+    doc docs/contracts/api.yaml "a: 1"
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    git -C "$FLEET" add -f docs/contracts/api.yaml
+    git -C "$FLEET" commit -qm "schema, by hand"
+    # CONTROL: committed and clean, it is not named.
+    run _fleet_root_report_uncarried "$FLEET"
+    refute grep -qF "docs/contracts/api.yaml" <<<"$output"
+
+    # Staged and not committed: the working copy matches the index, so the
+    # tracked-and-changed source does not see it. This one has to.
+    echo "a: 2" > "$FLEET/docs/contracts/api.yaml"
+    git -C "$FLEET" add -f docs/contracts/api.yaml
+    run _fleet_root_report_uncarried "$FLEET"
+    [[ "$output" == *"docs/contracts/api.yaml — in the carried folder, but is not a document type"* ]]
+
+    # Added and never committed is the same shape.
+    git -C "$FLEET" commit -qm "schema, again"
+    doc docs/contracts/added.yaml "c: 3"
+    git -C "$FLEET" add -f docs/contracts/added.yaml
+    run _fleet_root_report_uncarried "$FLEET"
+    [[ "$output" == *"docs/contracts/added.yaml — in the carried folder, but is not a document type"* ]]
+}
+
+@test "a file name cannot pass itself off as the report's summary row" {
+    mk_fleet on
+    doc docs/ok.md
+    run fleet_ship_manager --local -y
+    [ "$status" -eq 0 ]
+    # A tab and a line break in a name split it across two rows, the first
+    # ending in "+digits" — the shape the summary row uses for its count.
+    printf 'x\n' > "$FLEET/$(printf 'top\t+500\nz.txt')"
+    printf 'x\n' > "$FLEET/docs/$(printf 'd\t+08\nz.yaml')"
+    run _fleet_root_report_uncarried "$FLEET"
+    # "+08" used to stop the run: 08 is not an octal number.
+    [ "$status" -eq 0 ]
+    # Two files, two rows each: four, not five hundred and something.
+    [[ "$output" == *"fleet root: 4 path(s) here are NOT carried by this root"* ]]
+    # CONTROL: a real summary row is still counted for what it stands for.
+    local n
+    for n in 01 02 03 04 05 06 07 08 09 10 11 12; do echo x > "$FLEET/note-$n.txt"; done
+    run _fleet_root_report_uncarried "$FLEET"
+    [ "$status" -eq 0 ]
+    # Thirteen files at the top level now: ten named and three more, the odd
+    # name among the three and so counted once. Plus the two rows under docs/.
+    [[ "$output" == *"(and 3 more ignored files at the root)"* ]]
+    [[ "$output" == *"fleet root: 15 path(s) here are NOT carried by this root"* ]]
+}
+
+@test "the summary row count is read in base ten, whatever a name puts there" {
+    mk_fleet on
+    # A name imitating the WHOLE summary row passes the shape test, so its
+    # "+08" reaches the arithmetic, and 08 is not an octal number.
+    printf 'x\n' > "$FLEET/$(printf '(and 1 more x)\t+08\nz.txt')"
+    run _fleet_root_report_uncarried "$FLEET"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"fleet root: 9 path(s) here are NOT carried by this root"* ]]
+}
+
 @test "folder rule: a member path, git metadata, a path and a link are each refused with a reason" {
     mk_fleet on
     [ -z "$(_fleet_docs_folder_reject_reason "$FLEET" docs)" ]

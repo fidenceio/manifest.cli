@@ -204,8 +204,8 @@ _fleet_coordination_name_reject_reason() {
     done
 
     # Secret-shaped names are refused OUTRIGHT, for both keys. This key's whole
-    # function is to widen what the coordination root commits and PUSHES, there
-    # is no key-material scan anywhere on the ship path, and §45 is the
+    # function is to widen what the coordination root commits and PUSHES, the
+    # root's key scan reads private-key headers and nothing else, and §45 is the
     # precedent that makes this a rejection rather than a warning: a credential
     # written into an allowlisted fleet file was pushed *by design* and could
     # not be recovered by any local action. A refusal costs an operator one
@@ -367,7 +367,7 @@ _fleet_extra_coordination_files() {
 #     and a credential file by its name; a dot-directory is tool state
 #   - not secret-shaped by base name: the same shapes the validator refuses,
 #     because this key also widens what the root PUSHES
-#   - a document type: there is no key-material scan on the fleet ship path,
+#   - a document type: the root's key scan reads private-key headers only,
 #     and a folder called docs/platform/ is exactly where a kustomization or an
 #     env file would otherwise ride along
 #   - not inside a nested git repository: that is a member, or somebody's clone
@@ -466,6 +466,9 @@ _fleet_secret_stem_globs() {
 # The list above, read once per process: the per-file rule runs for every file
 # under the folder, and a subshell each time is a wait on a large one.
 _MANIFEST_CLI_FLEET_SECRET_STEM_GLOBS=()
+# The document types, space-delimited with a space at each end, read once for
+# the same reason.
+_MANIFEST_CLI_FLEET_DOCS_EXTENSIONS=""
 
 # Sets _MANIFEST_CLI_FLEET_NAME_CHECK_REASON to why the file at root-relative path $1 is not
 # carried, or to nothing when it is eligible by NAME. (Whether it is a regular
@@ -483,13 +486,19 @@ _fleet_docs_file_check() {
     esac
     _fleet_secret_shaped_name_check "$base"
     [[ -z "$_MANIFEST_CLI_FLEET_NAME_CHECK_REASON" ]] || return 0
+    # The types come from _fleet_docs_extensions, the list the .gitignore block
+    # renders. This rule used to hold a second, literal copy of it.
+    if [[ -z "$_MANIFEST_CLI_FLEET_DOCS_EXTENSIONS" ]]; then
+        _MANIFEST_CLI_FLEET_DOCS_EXTENSIONS=" $(_fleet_docs_extensions | tr '\n' ' ')"
+    fi
     local ext=""
     [[ "$base" == *.* ]] && ext="${base##*.}"
-    case "${ext,,}" in
-        md|markdown|mdx|txt|rst|adoc|pdf|png|jpg|jpeg|gif|svg|webp) : ;;
-        *) _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is not a document type (Markdown, text, reStructuredText, AsciiDoc, PDF or an image)"
-           return 0 ;;
-    esac
+    # An extension holding white space is never ONE entry of the list, and the
+    # test below is a search of the joined list: "rst adoc" is found in it.
+    if [[ -z "$ext" || "$ext" == *[[:space:]]* || "$_MANIFEST_CLI_FLEET_DOCS_EXTENSIONS" != *" ${ext,,} "* ]]; then
+        _MANIFEST_CLI_FLEET_NAME_CHECK_REASON="is not a document type (Markdown, text, reStructuredText, AsciiDoc, PDF or an image)"
+        return 0
+    fi
     # The same shapes again, with ANYTHING after them: `<shape>.*`, which is
     # exactly the rule the .gitignore block renders. Matching only the name
     # minus its last extension was narrower than the block — id_ed25519.pub.md

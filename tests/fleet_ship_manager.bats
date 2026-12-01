@@ -502,6 +502,8 @@ root_head()   { git -C "$FLEET" rev-parse HEAD 2>/dev/null; }
     [[ "$output" == *"note-10.txt — ignored here"* ]]
     refute grep -qF "note-11.txt" <<<"$output"
     [[ "$output" == *"(and 2 more ignored files at the root)"* ]]
+    # The header counts paths, not printed rows: ten named and two more.
+    [[ "$output" == *"12 path(s) here are NOT carried by this root"* ]]
 }
 
 @test "the cap holds for the docs folder too, where a real root has the most files" {
@@ -513,6 +515,7 @@ root_head()   { git -C "$FLEET" rev-parse HEAD 2>/dev/null; }
     [[ "$output" == *"docs/page-10.md — a document in the fleet docs folder"* ]]
     refute grep -qF "docs/page-11.md" <<<"$output"
     [[ "$output" == *"(and 3 more files under docs/)"* ]]
+    [[ "$output" == *"13 path(s) here are NOT carried by this root"* ]]
 }
 
 @test "the apply ends on the same report, and a stray file does not change the exit status" {
