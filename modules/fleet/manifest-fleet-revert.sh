@@ -210,7 +210,7 @@ All checkouts become detached HEAD. Branches and published releases stay intact.
     local lock
     for actual in "${paths[@]}"; do
         lock="$(MANIFEST_CLI_PROJECT_ROOT="$actual" _manifest_repo_lock_dir_path)"
-        _fleet_lock_acquire "$lock" || return 1
+        _fleet_lock_acquire "$lock" "$actual" || return 1
         locks+=("$lock")
         manifest_execution_require_apply apply "$actual" "manifest revert fleet $manager -y" "" false false || return 1
         [[ -z "$(git --no-optional-locks -C "$actual" status --porcelain --untracked-files=all)" ]] || {

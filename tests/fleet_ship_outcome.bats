@@ -541,6 +541,64 @@ fleet_run_log() {
     [ "$(git -C "$SCRATCH/work" rev-parse HEAD)" != "$remote_head" ]
 }
 
+@test "fleet ship acquires every member lock before changing any member" {
+    write_root none svca svcb
+    write_member_releasable svca
+    write_member_releasable svcb
+    load_modules system/manifest-install-paths.sh fleet/manifest-fleet.sh core/manifest-ship.sh
+    export MANIFEST_CLI_FLEET_LOCK_ATTEMPTS=1
+
+    local work="$SCRATCH/work" lock first_head second_head
+    first_head="$(git -C "$work/svca" rev-parse HEAD)"
+    second_head="$(git -C "$work/svcb" rev-parse HEAD)"
+    # Hold the lock that sorts LAST, so the ship has taken the other one first
+    # and must give it back. Lock paths are hashes of a random scratch path, so
+    # holding a fixed member would skip that half on some runs.
+    local lock_a lock_b held other_lock
+    lock_a="$(MANIFEST_CLI_PROJECT_ROOT="$work/svca" _manifest_repo_lock_dir_path)"
+    lock_b="$(MANIFEST_CLI_PROJECT_ROOT="$work/svcb" _manifest_repo_lock_dir_path)"
+    if LC_ALL=C; [[ "$lock_a" > "$lock_b" ]]; then
+        held=svca lock="$lock_a" other_lock="$lock_b"
+    else
+        held=svcb lock="$lock_b" other_lock="$lock_a"
+    fi
+    unset LC_ALL
+    _fleet_lock_acquire "$lock"
+
+    run_manifest ship fleet patch --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Cannot lock fleet member $held: another release of that repository is running"* ]]
+    # A held member lock is not another fleet ship (steward round 3, finding 4).
+    [[ "$output" != *'Another fleet ship is already running'* ]]
+    [ ! -d "$other_lock" ]
+    [ "$(git -C "$work/svca" rev-parse HEAD)" = "$first_head" ]
+    [ "$(git -C "$work/svcb" rev-parse HEAD)" = "$second_head" ]
+    [ "$(cat "$work/svca/VERSION")" = '1.2.3' ]
+    [ "$(cat "$work/svcb/VERSION")" = '1.2.3' ]
+    [ -d "$lock" ]
+    _fleet_lock_release "$lock"
+
+    run_manifest ship fleet patch --local -y
+    [ "$status" -eq 0 ]
+    [ "$(cat "$work/svca/VERSION")" = '1.2.4' ]
+    [ "$(cat "$work/svcb/VERSION")" = '1.2.4' ]
+    [ ! -d "$lock" ]
+}
+
+@test "fleet ship refuses two roster rows that resolve to one checkout, before changing either" {
+    write_root none svca svcb
+    write_member_releasable svca
+    ln -s svca "$SCRATCH/work/svcb"
+    local head
+    head="$(git -C "$SCRATCH/work/svca" rev-parse HEAD)"
+
+    run_manifest ship fleet patch --local -y
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Fleet members svca and svcb share one Git repository'* ]]
+    [ "$(git -C "$SCRATCH/work/svca" rev-parse HEAD)" = "$head" ]
+    [ "$(cat "$SCRATCH/work/svca/VERSION")" = '1.2.3' ]
+}
+
 @test "versioned fleet manager push rejection after a member release returns 2" {
     write_root semver
     root_level_with_upstream

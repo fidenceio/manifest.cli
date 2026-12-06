@@ -3672,8 +3672,10 @@ _fleet_lock_write_holder() {
     _manifest_lock_write_holder "$@"
 }
 
+# $2, when given, names the fleet member whose repository lock this is: that
+# lock is held by any release of the repository, not only by a fleet ship.
 _fleet_lock_acquire() {
-    local lock_dir="$1"
+    local lock_dir="$1" member="${2:-}"
     if _manifest_lock_acquire_dir \
             "$lock_dir" \
             "${MANIFEST_CLI_FLEET_LOCK_ATTEMPTS:-50}" \
@@ -3681,7 +3683,11 @@ _fleet_lock_acquire() {
             "fleet lock"; then
         return 0
     fi
-    log_error "Another fleet ship is already running for this workspace."
+    if [[ -n "$member" ]]; then
+        log_error "Cannot lock fleet member $member: another release of that repository is running."
+    else
+        log_error "Another fleet ship is already running for this workspace."
+    fi
     if [ -r "$lock_dir/holder" ]; then
         log_error "  Lock holder: $(tr '\n' ' ' < "$lock_dir/holder" 2>/dev/null)"
     fi
@@ -3692,6 +3698,39 @@ _fleet_lock_acquire() {
 
 _fleet_lock_release() {
     _manifest_lock_release_dir "$@"
+}
+
+_fleet_ship_lock_members() {
+    local -n held_locks="$1" member_keys="$2"
+    local -A owners=()
+    local service path lock
+    for service in $MANIFEST_CLI_FLEET_SERVICES; do
+        path="$(get_fleet_service_property "$service" path)"
+        _fleet_service_static_release_reason "$service" "$path" >/dev/null || continue
+        lock="$(MANIFEST_CLI_PROJECT_ROOT="$path" _manifest_repo_lock_dir_path)" || return 1
+        if [[ -n "${owners[$lock]:-}" && "${owners[$lock]}" != "$service" ]]; then
+            log_error "Fleet members ${owners[$lock]} and $service share one Git repository. Select one release checkout."
+            return 1
+        fi
+        owners["$lock"]="$service"
+        member_keys["$service"]="$(MANIFEST_CLI_PROJECT_ROOT="$path" _manifest_repo_lock_git_root)" || return 1
+    done
+    while IFS= read -r lock; do
+        [[ -n "$lock" ]] || continue
+        if ! _fleet_lock_acquire "$lock" "${owners[$lock]}"; then
+            log_error "No member release was started."
+            return 1
+        fi
+        held_locks+=("$lock")
+    done < <(printf '%s\n' "${!owners[@]}" | LC_ALL=C sort)
+}
+
+_fleet_ship_release_locks() {
+    local fleet_lock="$1" scratch="$2" lock
+    shift 2
+    for lock in "$@"; do _fleet_lock_release "$lock" || true; done
+    _fleet_lock_release "$fleet_lock" || true
+    if [[ -n "$scratch" ]]; then rm -rf "$scratch" 2>/dev/null || true; fi
 }
 
 # PR orchestration belongs under `manifest pr fleet ...`, never here.
@@ -5203,13 +5242,6 @@ EOF
         return 1
     fi
 
-    # Non-local ships must have a pushable origin for every releaseable member,
-    # or the release strands on disk. Repair from the TSV where possible, else
-    # refuse. Skipped for --local (never pushes).
-    if [[ "$local_only" != "true" ]] && ! _fleet_preflight_no_empty_remote "$force_bump"; then
-        return 1
-    fi
-
     # An unfinished member release that cannot be finished would stop the fleet
     # at that member, with earlier members already released. Refuse here, before
     # the first member is touched: --local cannot finish anything (finishing is
@@ -5244,6 +5276,8 @@ EOF
     # Acquired only on the apply path (preview returned above) and only after
     # the read-only pre-flights pass.
     local fleet_lock status_dir=""
+    local -a fleet_member_locks=()
+    local -A fleet_member_keys=()
     fleet_lock="$(_fleet_lock_dir_path)"
     if ! _fleet_lock_acquire "$fleet_lock"; then
         return 1
@@ -5253,13 +5287,20 @@ EOF
     # top-level traps. INT/TERM additionally re-raise so Ctrl-C still terminates
     # with the correct status. This also fixes a pre-existing status_dir leak on
     # signal.
-    trap '_fleet_lock_release "${fleet_lock:-}"; [ -n "${status_dir:-}" ] && rm -rf "${status_dir}" 2>/dev/null' RETURN
-    trap '_fleet_lock_release "${fleet_lock:-}"; [ -n "${status_dir:-}" ] && rm -rf "${status_dir}" 2>/dev/null; trap - INT; kill -INT $$' INT
-    trap '_fleet_lock_release "${fleet_lock:-}"; [ -n "${status_dir:-}" ] && rm -rf "${status_dir}" 2>/dev/null; trap - TERM; kill -TERM $$' TERM
+    trap '_fleet_ship_release_locks "$fleet_lock" "$status_dir" "${fleet_member_locks[@]}"' RETURN
+    trap '_fleet_ship_release_locks "$fleet_lock" "$status_dir" "${fleet_member_locks[@]}"; trap - INT; kill -INT $$' INT
+    trap '_fleet_ship_release_locks "$fleet_lock" "$status_dir" "${fleet_member_locks[@]}"; trap - TERM; kill -TERM $$' TERM
     # SIGHUP = the controlling terminal/tab was closed (the common IDE "interrupt").
     # Without this the lock would leak until the next ship's stale-reclaim; release
     # it promptly here too. See CLI tracker §8.x (interrupted-ship robustness).
-    trap '_fleet_lock_release "${fleet_lock:-}"; [ -n "${status_dir:-}" ] && rm -rf "${status_dir}" 2>/dev/null; trap - HUP; kill -HUP $$' HUP
+    trap '_fleet_ship_release_locks "$fleet_lock" "$status_dir" "${fleet_member_locks[@]}"; trap - HUP; kill -HUP $$' HUP
+
+    _fleet_ship_lock_members fleet_member_locks fleet_member_keys || return 1
+
+    # Repair a missing origin only after every possible release target is locked.
+    if [[ "$local_only" != "true" ]] && ! _fleet_preflight_no_empty_remote "$force_bump"; then
+        return 1
+    fi
 
     if [ "$run_prep" != "true" ]; then
         echo "⏭️  Requiring clean member trees (--require-clean)."
@@ -5362,6 +5403,7 @@ EOF
             # gate never consults it, which is what "fleet consent cannot authorize
             # incidental config migration" above actually requires.
             export _MANIFEST_CLI_DELEGATED_APPLY_CONSENT=1
+            export MANIFEST_CLI_REPO_LOCK_HELD="${fleet_member_keys[$service]:-}"
             # Forced members must carry --force-bump into the per-member ship, or
             # the repo-level gate (Commit 1) would re-skip a clean, at-tag member.
             member_ship_args=("$increment_type" "-y")

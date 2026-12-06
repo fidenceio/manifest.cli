@@ -82,6 +82,24 @@ teardown() {
     [ "$a" != "$b" ]
 }
 
+@test "repo lock: a linked worktree contends with its primary checkout" {
+    git -C "$REPO" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm fixture
+    git -C "$REPO" worktree add -qb linked "$SCRATCH/linked"
+
+    local lock
+    lock="$(_manifest_repo_lock_dir_path)"
+    _fleet_lock_acquire "$lock"
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH/linked" run _manifest_ship_repo_lock_acquire
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Another 'manifest ship repo' is already applying"* ]]
+    _fleet_lock_release "$lock"
+
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH/linked" run _manifest_ship_repo_lock_acquire
+    [ "$status" -eq 0 ]
+    [ -d "$lock" ]
+    _fleet_lock_release "$lock"
+}
+
 # --- Acquire / refusal / reclaim (reusing fleet primitives) -----------------
 
 @test "repo lock: a second apply attempt is refused while the lock is held" {
@@ -228,9 +246,7 @@ teardown() {
     [ "$status" -eq 0 ]
 }
 
-@test "guard EXEMPTION: cli-fleet child SKIPS acquisition even with a lock dir present" {
-    # Pre-create a live-holder lock dir; a fleet child must NOT even try to take
-    # it (it already holds the fleet lock + runs members sequentially).
+@test "guard: the cli-fleet audit source alone cannot bypass a repo lock" {
     local dir
     dir="$(_manifest_repo_lock_dir_path)"
     mkdir -p "$dir"
@@ -239,13 +255,11 @@ teardown() {
         printf 'host=%s\n' "$(hostname 2>/dev/null)"
         printf 'start=%s\n' "$(_fleet_proc_start_token "$$")"
     } > "$dir/holder"
-    # Guard decision: skip.
     MANIFEST_CLI_AUDIT_SOURCE=cli-fleet run _manifest_ship_repo_should_lock
-    [ "$status" -ne 0 ]
-    # And the acquire wrapper returns success without refusing the lock.
-    MANIFEST_CLI_AUDIT_SOURCE=cli-fleet run _manifest_ship_repo_lock_acquire
     [ "$status" -eq 0 ]
-    refute grep -q "already applying" <<<"$output"
+    MANIFEST_CLI_AUDIT_SOURCE=cli-fleet run _manifest_ship_repo_lock_acquire
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Another 'manifest ship repo' is already applying"* ]]
     rm -rf "$dir"
 }
 

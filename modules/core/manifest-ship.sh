@@ -46,43 +46,44 @@ _MANIFEST_SHIP_LOADED=1
 # grace) rather than inventing a second locking scheme — they are defined in
 # manifest-fleet.sh, which is sourced before this module in the same process.
 
-# Lock dir for the current repo, keyed by the canonicalized git root so that
-# `.`, an absolute path, and a symlinked path all resolve to one lock.
+# The lock key describes the shared Git state, which includes tags and refs.
+# Linked worktrees must contend even when their working directories differ.
 _manifest_repo_lock_dir_path() {
-    local repo_root git_root hash
-    repo_root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
-    git_root="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null)" || git_root="$repo_root"
-    git_root="$(cd "$git_root" 2>/dev/null && pwd -P)" || git_root="$repo_root"
-    hash="$(printf '%s' "$git_root" | _manifest_hash_short)"
+    local root_key hash
+    root_key="$(_manifest_repo_lock_git_root)"
+    hash="$(printf '%s' "$root_key" | _manifest_hash_short)"
     printf '%s/repo-%s.lock.d' "$(manifest_install_paths_locks_dir)" "${hash:0:16}"
 }
 
-# Canonicalized git root for the current repo (used both for the lock key and
-# the MANIFEST_CLI_REPO_LOCK_HELD marker). Echoes the path.
+# Canonical path used for both the lock key and the held-lock marker.
 _manifest_repo_lock_git_root() {
-    local repo_root git_root
+    local repo_root common_dir
     repo_root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
-    git_root="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null)" || git_root="$repo_root"
-    git_root="$(cd "$git_root" 2>/dev/null && pwd -P)" || git_root="$repo_root"
-    printf '%s' "$git_root"
+    if common_dir="$(git -C "$repo_root" rev-parse --git-common-dir 2>/dev/null)"; then
+        [[ "$common_dir" == /* ]] || common_dir="$repo_root/$common_dir"
+        if common_dir="$(cd "$common_dir" 2>/dev/null && pwd -P)"; then
+            # Keep the lock key already used for ordinary checkouts across an
+            # upgrade. Their linked worktrees resolve to the same .git here.
+            [[ "${common_dir##*/}" != .git ]] || common_dir="${common_dir%/.git}"
+            printf '%s' "${common_dir:-/}"
+            return 0
+        fi
+    fi
+    common_dir="$(cd "$repo_root" 2>/dev/null && pwd -P)" || common_dir="$repo_root"
+    printf '%s' "$common_dir"
 }
 
 # Guard: should a `manifest ship repo` APPLY acquire the per-repo lock?
 # Returns 0 (yes, lock) by default; returns 1 (no, SKIP) for the nested cases
 # where the parent already holds a lock and re-acquiring would DEADLOCK:
-#   1. Fleet child: `ship fleet` runs each member as `manifest ship repo ...`
-#      with MANIFEST_CLI_AUDIT_SOURCE=cli-fleet, sequentially, while already
-#      holding the fleet lock — members must NOT take a repo lock.
+#   1. Fleet child: the fleet acquires the member's repo lock before dispatch.
+#      It passes the matching MANIFEST_CLI_REPO_LOCK_HELD key into the member.
 #   2. Follow-up patch: a ship re-invokes `ship repo patch -y` with
 #      MANIFEST_CLI_SHIP_FOLLOWUP_PATCH_ACTIVE set while the PARENT is still
 #      inside manifest_ship_workflow holding THIS repo's lock — the child would
 #      self-deadlock on the same lock dir.
-# Defense-in-depth: MANIFEST_CLI_REPO_LOCK_HELD marks the git root whose lock is
-# already held in this process tree, so any other nested manifest invocation in
-# the same tree for the same root also skips. The two env-var checks above are
-# the primary mechanism.
+# An audit source describes who initiated the operation and grants no lock exemption.
 _manifest_ship_repo_should_lock() {
-    [[ "${MANIFEST_CLI_AUDIT_SOURCE:-}" != "cli-fleet" ]] || return 1
     [[ -z "${MANIFEST_CLI_SHIP_FOLLOWUP_PATCH_ACTIVE:-}" ]] || return 1
     if [[ -n "${MANIFEST_CLI_REPO_LOCK_HELD:-}" ]]; then
         [[ "${MANIFEST_CLI_REPO_LOCK_HELD}" != "$(_manifest_repo_lock_git_root)" ]] || return 1
