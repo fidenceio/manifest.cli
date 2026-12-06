@@ -2,9 +2,10 @@
 
 This document defines planned behavior. A fleet will be managed from its own
 repository, a **manager repository**, and not from a folder that contains its members.
-Groups will be manager repositories too. Manifest 67.0.0 builds only the containment
-that protects today's nested fleets, listed under
-[What 67.0.0 builds](#what-6700-builds). The [fleet design spec](FLEET_DESIGN_SPEC.md)
+Groups will be manager repositories too. The first release of this work, whose
+CHANGELOG entry mentions `group root`, builds only the containment that protects
+today's nested fleets, listed under
+[What the first release builds](#what-the-first-release-builds). The [fleet design spec](FLEET_DESIGN_SPEC.md)
 describes the current CLI. [Tracker §140](TRACKER.md#defer) records what is built,
 what is open and what is decided, and tracker §3 records the uninstall defects behind
 "Install, upgrade, uninstall and doctor"; this document does not.
@@ -120,8 +121,8 @@ record and the rate-limit epochs. Its output named only `remove dir:
 configuration (`modules/system/manifest-uninstall.sh:310-328`) runs after the folder
 holding it is already gone: answering `y` to the first prompt, or passing
 `-y --force`, removed the global configuration with exit 0 and no second question
-(reproduced in the container with a scratch home; 66.1.0 runs the steps in the same
-order). Both paths lose the user's state. The commands below all exist today; this design changes what
+(reproduced in the container with a scratch home; the release installed at the time
+runs the steps in the same order). Both paths lose the user's state. The commands below all exist today; this design changes what
 they keep and check.
 
 1. **State outlives the install.** `uninstall` removes the runtime: `runtime/`,
@@ -262,7 +263,7 @@ repository refs, and fingerprints of the staged and working-tree content that ap
 commit. If an earlier preview no longer matches those inputs, apply stops and prints
 the new plan. Changes to comments, scan timestamps and other display metadata do not
 invalidate it. Validate and lock every participating manager and mutating repository
-before the first release effect. Repository locks use the Git common directory, so
+before anything is released. Repository locks use the Git common directory, so
 linked worktrees contend; direct, group and fleet operations share these locks.
 
 Persist intent and step progress in the manager's Git common directory before any
@@ -297,7 +298,7 @@ stay out. Readers handle flat snapshots and snapshots that name groups, and
 
 ## Migration from a nested fleet
 
-Nested fleets keep working as they do in 67.0.0 until they are migrated. A migration
+Nested fleets keep working as they do in the first release until they are migrated. A migration
 command, previewed first and applied with `-y`:
 
 1. creates the manager repository from the root's definition, policy, roster, version,
@@ -309,7 +310,7 @@ command, previewed first and applied with `-y`:
    commit counts as a release change, so each member's next ship releases a patch;
    the preview says so;
 5. replaces the old root's `manifest.fleet.config.yaml`, and each old group root's,
-   with `fleet: moved`. Manifest 67.0.0 and later stop on that value ("Cannot read
+   with `fleet: moved`. The first release and every later one stop on that value ("Cannot read
    fleet definition") for every repository whose nearest definition it is, and after
    this step every old definition is one, so an older CLI on another machine cannot ship a migrated member
    under the old root. A newer CLI follows `manager.yaml` first and does not walk up.
@@ -318,9 +319,9 @@ The preview must show the same release targets and routing before and after. The
 workspace's minimum CLI version is the release that reads `manager.yaml`, and every
 writer of the workspace, CI included, is upgraded before migrating.
 
-## What 67.0.0 builds
+## What the first release builds
 
-Manifest 67.0.0 builds the containment that nested fleets rely on. None of it
+The first release builds the containment that nested fleets rely on. None of it
 registers or releases a group, and none of it is replaced by this design while nested
 fleets exist.
 
@@ -338,7 +339,7 @@ fleets exist.
   walk upward from a repository reaches it before any valid definition: the nearest
   definition decides, so a malformed file above a valid group root is never read.
   Migration step 5 relies on this, which is why it replaces every old definition.
-- `ship fleet` takes every member's repository lock before its first release, all or
+- `ship fleet` takes every member's repository lock before it releases any member, all or
   nothing, keyed on the Git common directory. The nested root's own lock is still
   keyed on its folder path.
 

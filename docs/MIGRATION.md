@@ -23,11 +23,12 @@ can make a command that used to succeed exit non-zero.
   `manifest.fleet.config.yaml`. It is still a root when that file has a top-level
   `fleet:` map, which every `manifest init fleet` writes, or `fleet:` with no value, or
   holds no content at all
-  (empty, blank lines or comments). A file with other content and no `fleet:` key,
+  (empty, blank lines or comments). A file of keys with no `fleet:` key,
   such as a member's own file holding `team: payments`, no longer makes its folder a
   root, so that member is read as part of the fleet above it again. A file Manifest
   cannot classify is now an error: `fleet:` set to a single value such as
-  `fleet: demo`, `fleet:` set to a list, a file that is a list or a single value, a
+  `fleet: demo`, `fleet:` set to a list, a file that is a list or a single value
+  other than null, a
   file with more than
   one YAML document, and YAML that does not parse. Manifest prints
   `Cannot read fleet definition: <path>`, then what is wrong with the file and how to

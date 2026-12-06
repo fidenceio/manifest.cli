@@ -56,9 +56,9 @@ column of the roster, and you change it by editing that column.
 
 Fleet discovery stops at a group's root: a folder inside the fleet that holds its own
 fleet definition, a `manifest.fleet.config.yaml` that marks a fleet root. A file of that
-name without a `fleet:` key, such as a member's own `team:` file, is not a stopping point.
-An empty or comments-only file of that name is one: it marks a root, as it did before
-67.0.0, so a leftover file in a member stops discovery there. The fleet's roster cannot list the group's manager or the
+name holding keys but no `fleet:` key, such as a member's own `team:` file, is not a stopping point.
+An empty or comments-only file of that name is one: it marks a root, as it did in every earlier
+release, so a leftover file in a member stops discovery there. The fleet's roster cannot list the group's manager or the
 group's repositories as its own members.
 
 Discovery walks down from the fleet root. A global **ceiling** limits how deep it goes:
