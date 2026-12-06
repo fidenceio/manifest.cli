@@ -117,6 +117,201 @@ teardown() {
     [ "$status" -ne 0 ]
 }
 
+# TRACKER §1(b). Tracking a folder is a decision too, and it is written in the
+# index, not in the .gitignore. An appended rule that matches files the
+# repository tracks does not untrack them, but every NEW file beside them is
+# ignored from then on, with nothing said. This repository tracks
+# docs/zArchive/, and the template advises `zArchive/`.
+@test "upgrade: a rule that would ignore files this repository tracks is skipped and named (TRACKER §1(b))" {
+    cd "$PROJ"
+    git init -q .
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    git config core.excludesFile /dev/null
+    mkdir -p docs/zArchive
+    echo "kept on purpose" > docs/zArchive/2024-report.md
+    printf 'node_modules/\n' > "$GI"
+    git add docs/zArchive/2024-report.md .gitignore
+    git commit -q -m "track the archive"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    refute grep -qx 'zArchive/' "$GI"
+    # It says which rule, and why.
+    grep -q "skipped 'zArchive/'" <<<"$output"
+    grep -q "docs/zArchive/2024-report.md" <<<"$output"
+    # What matters: a NEW file in the tracked folder is still visible to git.
+    echo "next year" > docs/zArchive/2025-report.md
+    run git check-ignore -q docs/zArchive/2025-report.md
+    [ "$status" -ne 0 ]
+    # Control: the upgrade did run and did append other rules.
+    grep -q 'Added by Manifest: advised rules' "$GI"
+}
+
+@test "positive control: the same rule IS appended when nothing tracked sits under it" {
+    cd "$PROJ"
+    git init -q .
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    git config core.excludesFile /dev/null
+    printf 'node_modules/\n' > "$GI"
+    git add .gitignore
+    git commit -q -m "no archive"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx 'zArchive/' "$GI"
+}
+
+@test "upgrade: outside a git repository nothing is tracked, so every advised rule is appended as before" {
+    printf 'node_modules/\n' > "$GI"
+    mkdir -p "$PROJ/docs/zArchive"
+    echo "x" > "$PROJ/docs/zArchive/a.md"
+    # GIT_CEILING_DIRECTORIES keeps git from finding a repository above the
+    # scratch directory, whatever the machine has there.
+    GIT_CEILING_DIRECTORIES="$SCRATCH" run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx 'zArchive/' "$GI"
+}
+
+# --- §1(b), found by the review running the first cut --------------------------
+
+_tracked_repo() {
+    cd "$PROJ"
+    git init -q .
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    git config core.excludesFile /dev/null
+    printf 'node_modules/\n' > "$GI"
+}
+
+@test "§1(b): a second rule that matches the same tracked file is skipped too" {
+    # git names one deciding rule per path. With `zArchive/` dropped, `*.log`
+    # is the next rule that would ignore docs/zArchive/old.log, and it only
+    # shows on a second pass.
+    _tracked_repo
+    mkdir -p docs/zArchive
+    echo "kept" > docs/zArchive/old.log
+    git add .gitignore docs/zArchive/old.log
+    git commit -q -m "track a log in the archive"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    refute grep -qx 'zArchive/' "$GI"
+    refute grep -qx '\*.log' "$GI"
+    grep -q "skipped 'zArchive/'" <<<"$output"
+    grep -q "skipped '\*.log'" <<<"$output"
+    echo "next" > docs/zArchive/new.log
+    run git check-ignore -q docs/zArchive/new.log
+    [ "$status" -ne 0 ]
+}
+
+@test "§1(b): a nested .gitignore that already keeps the tracked file does not cost the whole repository the rule" {
+    # pki/.gitignore re-includes *.pem, so a root `*.pem` would not ignore
+    # pki/ca.pem at all. Judged without the nested file, the rule was withheld
+    # everywhere and other/server.pem stayed unignored.
+    _tracked_repo
+    mkdir -p pki other
+    printf '!*.pem\n' > pki/.gitignore
+    echo "public cert" > pki/ca.pem
+    git add .gitignore pki/.gitignore pki/ca.pem
+    git commit -q -m "a kept certificate"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx '\*.pem' "$GI"
+    refute grep -q "skipped '\*.pem'" <<<"$output"
+    : > other/server.pem
+    : > pki/new.pem
+    run git check-ignore -q other/server.pem
+    [ "$status" -eq 0 ]
+    run git check-ignore -q pki/new.pem
+    [ "$status" -ne 0 ]
+}
+
+@test "§1(b): an UNTRACKED nested .gitignore is honoured too, as git honours it" {
+    _tracked_repo
+    mkdir -p pki other
+    printf '!*.pem\n' > pki/.gitignore
+    echo "public cert" > pki/ca.pem
+    git add .gitignore pki/ca.pem
+    git commit -q -m "a kept certificate; its ignore file is not committed"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx '\*.pem' "$GI"
+    refute grep -q "skipped '\*.pem'" <<<"$output"
+}
+
+@test "§1(b): a hit that names no rule in the block ends the loop instead of spinning" {
+    _tracked_repo
+    git add .gitignore
+    git commit -q -m "base"
+    # The real helper cannot produce such an index; the bound is what stops a
+    # future one that can. Without it this test does not return.
+    _manifest_gitignore_tracked_hits() { printf '9999\t1\tx\0'; }
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -q 'Added by Manifest' "$GI"
+}
+
+@test "§1(b): a tracked file name with a newline and tabs in it cannot withhold an unrelated rule" {
+    # The hit records were newline-delimited, so a file named
+    # "a<newline>N<tab>1<tab>x" read as a second record for rule N.
+    _tracked_repo
+    mkdir -p docs/zArchive
+    local i
+    for i in $(seq 1 260); do
+        : > "docs/zArchive/a"$'\n'"${i}"$'\t1\tx'
+    done
+    git add .gitignore docs/zArchive
+    git commit -q -m "crafted names"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    # Exactly one rule is withheld: the one that really matches those files.
+    [ "$(grep -c "this repository tracks" <<<"$output")" -eq 1 ]
+    grep -q "skipped 'zArchive/'" <<<"$output"
+    # The path in the message has its control characters shown as `?`, so the
+    # one skip is one line and the file name cannot write a second.
+    grep -qF "docs/zArchive/a?" <<<"$output"
+    grep -qx '\*.key' "$GI"
+    : > server.key
+    run git check-ignore -q server.key
+    [ "$status" -eq 0 ]
+}
+
+@test "§1(b): an exported GIT_DIR naming another repository does not change whose files are asked about" {
+    _tracked_repo
+    mkdir -p docs/zArchive
+    echo "kept" > docs/zArchive/old.md
+    git add .gitignore docs/zArchive/old.md
+    git commit -q -m "track the archive"
+    git init -q "$SCRATCH/elsewhere"
+
+    GIT_DIR="$SCRATCH/elsewhere/.git" run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    refute grep -qx 'zArchive/' "$GI"
+}
+
+@test "§1(b): a tracked file that an advised negation keeps is not counted against anything" {
+    # .env.example is tracked; the block carries `.env.*` and, after it,
+    # `!.env.example`. The deciding pattern for the file is the negation, so
+    # both lines are appended and the file stays visible.
+    _tracked_repo
+    echo "KEY=" > .env.example
+    git add .gitignore .env.example
+    git commit -q -m "an example env file"
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx '\.env\.\*' "$GI"
+    grep -qx '!\.env\.example' "$GI"
+    refute grep -q "this repository tracks" <<<"$output"
+    run git check-ignore -q .env.example
+    [ "$status" -ne 0 ]
+}
+
 @test "upgrade: never reverses a decision written as a wider pattern (TRACKER §1(a))" {
     # The decision "keep .claude/settings.json out" written the way this repo
     # writes it: ignore the directory's content, re-include two subdirectories.
@@ -285,4 +480,71 @@ teardown() {
         "$TEST_REPO_ROOT/modules/workflow/manifest-orchestrator.sh"
     refute grep -qE 'ensure_required_files "\$MANIFEST_CLI_PROJECT_ROOT" +"?upgrade' \
         "$TEST_REPO_ROOT/modules/workflow/manifest-orchestrator.sh"
+}
+
+# --- §1(b), found by the second review running the corrected cut -------------
+
+@test "§1(b): a nested .gitignore that ignores itself is still read, so it does not cost the repository the rule" {
+    # pki/.gitignore holds `*` and `!ca.pem`: it hides itself, and git still
+    # reads it. Listed through ls-files it was missed, the tracked pki/ca.pem
+    # read as "would be ignored", and `*.pem` was withheld everywhere.
+    _tracked_repo
+    mkdir -p pki other
+    printf '*\n!ca.pem\n' > pki/.gitignore
+    echo "public cert" > pki/ca.pem
+    git add .gitignore pki/ca.pem
+    git commit -q -m "a kept certificate; its ignore file ignores itself"
+    run git check-ignore -q pki/.gitignore
+    [ "$status" -eq 0 ]
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    grep -qx '\*.pem' "$GI"
+    refute grep -q "skipped '\*.pem'" <<<"$output"
+    : > other/server.pem
+    run git check-ignore -q other/server.pem
+    [ "$status" -eq 0 ]
+    run git check-ignore -q pki/ca.pem
+    [ "$status" -ne 0 ]
+}
+
+@test "§1(b): a tracked file whose name is pathspec magic does not switch the check off" {
+    # check-ignore reads pathspecs, and `:!x` is exclude magic it refuses with
+    # a fatal error, which ended the check for every path: zArchive/ was
+    # appended over the tracked archive.
+    _tracked_repo
+    mkdir -p docs/zArchive
+    echo "kept" > docs/zArchive/old.md
+    : > ':!x'
+    : > ':(exclude)q'
+    git add .gitignore docs/zArchive/old.md ':(literal):!x' ':(literal):(exclude)q'
+    git commit -q -m "a file named like magic"
+    [ "$(git ls-files | grep -c '^:')" -eq 2 ]
+
+    run manifest_gitignore_upgrade "$GI"
+    [ "$status" -eq 0 ]
+    refute grep -qx 'zArchive/' "$GI"
+    grep -q "skipped 'zArchive/'" <<<"$output"
+    # The example path is shown without the `./` it was asked with.
+    grep -q "(e.g. docs/zArchive/old.md)" <<<"$output"
+    echo "new" > docs/zArchive/new.md
+    run git check-ignore -q docs/zArchive/new.md
+    [ "$status" -ne 0 ]
+}
+
+@test "§1(b): a .gitignore whose last byte is NUL still has its first candidate rule checked" {
+    # bash drops a NUL read into a variable, so the old final-newline test
+    # read that file as newline-terminated and joined the first rule to its
+    # last line. The writer's block opens with a blank line, so the rule the
+    # check missed was really appended. This fixture puts `*.pem` first.
+    _tracked_repo
+    printf 'node_modules/\n#\0' > "$GI"
+    echo "kept" > a.pem
+    git add -f .gitignore a.pem
+    git commit -q -m "a tracked certificate"
+    run _manifest_gitignore_tracked_hits "$GI" '*.pem' 'unrelated-rule/'
+    [ "$status" -eq 0 ]
+    local fields
+    fields="$(tr '\0' '\n' <<<"$output" | cut -f1,2)"
+    [ "${fields%%$'\n'*}" = "$(printf '1\t1')" ]
 }

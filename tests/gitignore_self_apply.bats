@@ -121,6 +121,37 @@ manifest_section_patterns() {
     grep -q 'Added by Manifest: advised rules' "$SCRATCH/copy/.gitignore"
 }
 
+@test "gitignore: the upgrade path leaves THIS repo's tracked archive tracked (TRACKER §1(b))" {
+    # This repository tracks docs/zArchive/ on purpose, and the template
+    # advises `zArchive/`. Run the real upgrade on a copy of the real file, in
+    # a repository that tracks a file where this one does, and ask git whether
+    # a new file beside it is still visible.
+    # Presence control on the premise: the archive really is tracked here.
+    local tracked_here
+    tracked_here="$(git -C "$TEST_REPO_ROOT" ls-files docs/zArchive)"
+    [ -n "$tracked_here" ]
+
+    mkdir -p "$SCRATCH/copy/docs/zArchive"
+    cp "$TEST_REPO_ROOT/.gitignore" "$SCRATCH/copy/.gitignore"
+    cd "$SCRATCH/copy"
+    git init -q .
+    git config user.email "test@example.com"
+    git config user.name "Test"
+    git config core.excludesFile /dev/null
+    echo "kept" > docs/zArchive/old.md
+    git add .gitignore docs/zArchive/old.md
+    git commit -q -m "as this repo is"
+
+    run manifest_gitignore_upgrade "$SCRATCH/copy/.gitignore"
+    [ "$status" -eq 0 ]
+    refute grep -qx 'zArchive/' "$SCRATCH/copy/.gitignore"
+    echo "new" > docs/zArchive/new.md
+    run git check-ignore -q docs/zArchive/new.md
+    [ "$status" -ne 0 ]
+    # Control: the upgrade did append something, so the skip is a decision.
+    grep -q 'Added by Manifest: advised rules' "$SCRATCH/copy/.gitignore"
+}
+
 @test "gitignore: no Manifest machine-local state is tracked in this repo" {
     # The stronger statement, and the one the incident actually needs: whatever
     # the .gitignore says, nothing under .manifest-cli/ may be in the index.

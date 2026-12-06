@@ -315,6 +315,159 @@ _manifest_gitignore_decisions() {
     return 0
 }
 
+# For a block of candidate rules, which of them would ignore files the
+# repository already TRACKS. One NUL-terminated record per such rule:
+#   <1-based index of the rule among the arguments> TAB <count> TAB <one path>
+# Nothing is printed for a rule that ignores no tracked file.
+#
+# Tracking a folder is a decision, and it is recorded in the index rather than
+# in the .gitignore, so _manifest_gitignore_decisions cannot see it (TRACKER
+# §1(b)). An ignore rule does not untrack a tracked file - but every NEW file
+# beside it is ignored from then on, silently. This repository tracks
+# docs/zArchive/ and the template advises `zArchive/`.
+#
+# Git answers, in a scratch repository built to give the answer the real one
+# would after the append:
+#   - its root .gitignore is the target's own text with the candidate block
+#     after it, which is exactly the file the upgrade would write. A hit is a
+#     tracked path whose DECIDING pattern is a non-negated line of that block:
+#     `check-ignore -v --no-index` names the deciding line, so a path that a
+#     later negation re-includes, or that an earlier line of the file already
+#     decides, is not counted against a rule that would change nothing;
+#   - the .gitignore of every directory holding a tracked path is copied
+#     to the same place, tracked, untracked or itself ignored, because git
+#     reads them all. Without them a `pki/.gitignore` holding `!*.pem` was
+#     invisible, the tracked `pki/ca.pem` read as "would be ignored", and
+#     `*.pem` was withheld from the whole repository.
+#
+# One pass names only the deciding rule for each path. The caller drops the
+# rules reported and asks again, because a second candidate can match the same
+# file (`zArchive/` and `*.log` both match docs/zArchive/old.log) and only
+# shows once the first is gone.
+#
+# The tracked paths come from the repository the .gitignore sits in, relative
+# to its own directory - which is how its rules are anchored - and from that
+# repository only: an exported GIT_DIR naming another one is not followed.
+# Outside a work tree, or without git, nothing is tracked and nothing is
+# printed: the caller then appends every rule, the behaviour before this
+# check existed.
+#
+# The records are NUL-terminated because a tracked path may contain a newline,
+# and a newline-delimited record let a crafted file name pose as a second
+# record and withhold an unrelated rule.
+#
+# ARGUMENTS:
+#   $1 - the .gitignore being upgraded
+#   $@ - the candidate rules, in order
+_manifest_gitignore_tracked_hits() {
+    local target="$1"
+    shift
+    [[ $# -gt 0 ]] || return 0
+    command -v git >/dev/null 2>&1 || return 0
+    local dir
+    dir="$(cd "$(dirname "$target")" 2>/dev/null && pwd -P)" || return 0
+    # This directory's own repository, whatever the environment names.
+    local -a own_git=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$dir")
+    "${own_git[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+
+    # Same isolation as _manifest_gitignore_decisions: an empty template and an
+    # explicit GIT_DIR/GIT_WORK_TREE, so the scratch repository answers from
+    # the files put in it and from nothing on this machine.
+    local scratch
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/manifest-gitignore.XXXXXX" 2>/dev/null)" || return 0
+    if ! GIT_DIR="$scratch/.git" GIT_WORK_TREE="$scratch" git init -q --template= "$scratch" 2>/dev/null; then
+        rm -rf "$scratch"
+        return 0
+    fi
+
+    # The root file as the upgrade would leave it. `base_lines` is where the
+    # block starts; a missing final newline is supplied so the count is exact.
+    # "Missing" is judged by counting newlines in the last byte rather than by
+    # reading it into a variable: bash drops a NUL there, so a file ending in
+    # one read as newline-terminated and the first candidate rule was joined
+    # to its last line, out of the check. The writer cannot do that - its
+    # block opens with a blank line.
+    local base_lines=0
+    if ! { cat "$target" 2>/dev/null
+           if [[ -s "$target" ]] && [[ "$(tail -c 1 "$target" 2>/dev/null | wc -l | tr -d '[:space:]')" != "1" ]]; then
+               printf '\n'
+           fi
+         } > "$scratch/.gitignore"; then
+        rm -rf "$scratch"
+        return 0
+    fi
+    base_lines="$(wc -l < "$scratch/.gitignore" | tr -d '[:space:]')"
+    [[ "$base_lines" =~ ^[0-9]+$ ]] || base_lines=0
+    if ! printf '%s\n' "$@" >> "$scratch/.gitignore" 2>/dev/null; then
+        rm -rf "$scratch"
+        return 0
+    fi
+
+    # The tracked paths, once, outside the scratch work tree.
+    local tracked="$scratch/.git/manifest-tracked"
+    if ! "${own_git[@]}" ls-files -z > "$tracked" 2>/dev/null; then
+        rm -rf "$scratch"
+        return 0
+    fi
+
+    # The nested ignore files git reads when it decides a tracked path: the
+    # .gitignore of every directory that holds one, at any depth, whether that
+    # file is tracked, untracked, or itself ignored. Asking `ls-files` for the
+    # .gitignore files instead missed the last kind - `pki/.gitignore` holding
+    # `*` and `!ca.pem` hides itself, git still reads it, and without it
+    # `*.pem` was withheld from the whole repository. A directory that holds
+    # no tracked path cannot change the answer for one, so it is not visited.
+    local -A seen_dir=()
+    local p d
+    while IFS= read -r -d '' p; do
+        [[ "$p" == */* ]] || continue
+        d="${p%/*}"
+        while [[ -n "$d" && -z "${seen_dir[$d]:-}" ]]; do
+            seen_dir[$d]=1
+            [[ "$d" == */* ]] || break
+            d="${d%/*}"
+        done
+    done < "$tracked"
+    for d in "${!seen_dir[@]}"; do
+        [[ -f "$dir/$d/.gitignore" ]] || continue
+        mkdir -p "$scratch/$d" 2>/dev/null || continue
+        cp "$dir/$d/.gitignore" "$scratch/$d/.gitignore" 2>/dev/null || true
+    done
+
+    # NUL-delimited both ways. `-v -z` prints four fields per MATCHED path:
+    # source, line number, pattern, path. Unmatched paths print nothing (no
+    # `-n`), so the loop runs once per hit rather than once per tracked file.
+    #
+    # Each path is handed over as `./<path>`. check-ignore reads its input as
+    # pathspecs, and a tracked file named `:!x` is exclude magic it refuses
+    # with a fatal error - which ended the whole check, so every rule was
+    # appended. Behind `./` no name is magic.
+    local -A hit_count=() hit_example=()
+    local src line pattern path n
+    while IFS= read -r -d '' src \
+        && IFS= read -r -d '' line \
+        && IFS= read -r -d '' pattern \
+        && IFS= read -r -d '' path; do
+        [[ "$src" == ".gitignore" && "$line" =~ ^[0-9]+$ ]] || continue
+        [[ "$line" -gt "$base_lines" ]] || continue
+        [[ "$pattern" == '!'* ]] && continue
+        path="${path#./}"
+        n=$((line - base_lines))
+        hit_count[$n]=$(( ${hit_count[$n]:-0} + 1 ))
+        [[ -n "${hit_example[$n]:-}" ]] || hit_example[$n]="$path"
+    done < <(
+        while IFS= read -r -d '' p; do printf './%s\0' "$p"; done < "$tracked" \
+            | ( cd "$scratch" && GIT_DIR="$scratch/.git" GIT_WORK_TREE="$scratch" \
+                git -c core.excludesFile=/dev/null check-ignore -v --no-index -z --stdin 2>/dev/null )
+    )
+    rm -rf "$scratch"
+
+    for n in "${!hit_count[@]}"; do
+        printf '%s\t%s\t%s\0' "$n" "${hit_count[$n]}" "${hit_example[$n]}"
+    done
+    return 0
+}
+
 # Bring an existing .gitignore up to the current advised set, append-only.
 #
 # Counterpart to manifest_gitignore_missing_rules: that one *reports* the gap,
@@ -348,6 +501,11 @@ _manifest_gitignore_decisions() {
 # they chose to keep out. A consequence worth knowing: an advised re-include
 # (`!.env.example`) only ever lands beside its own positive rule, because a
 # file that already ignores `.env.*` has decided the path and is left alone.
+#
+# Refuses, likewise, to start ignoring a place the repository tracks (TRACKER
+# §1(b)): a rule that matches tracked files is skipped and named, because the
+# decision to track them is in the index and no line of this file shows it.
+# See _manifest_gitignore_tracked_hits.
 #
 # Idempotent — a second run finds nothing missing and writes nothing.
 #
@@ -413,6 +571,47 @@ manifest_gitignore_upgrade() {
         fi
         applicable+=("$rule")
     done <<< "$missing"
+
+    # Drop any rule that would ignore files this repository tracks (TRACKER
+    # §1(b)). Tracking them is a decision the file above cannot show: it is in
+    # the index. Named, with the count and one path, so the operator who does
+    # want the rule can add it knowingly.
+    #
+    # Asked again after every drop, until a pass reports nothing: git names one
+    # deciding rule per path, so a second candidate that matches the same file
+    # only shows once the first is out of the block. Each pass drops at least
+    # one rule, so the loop is bounded by the number of rules.
+    local -A tracked_count tracked_example
+    local -a still_applicable
+    local hit_n hit_c hit_p k shown dropped
+    while [[ ${#applicable[@]} -gt 0 ]]; do
+        tracked_count=()
+        tracked_example=()
+        while IFS=$'\t' read -r -d '' hit_n hit_c hit_p; do
+            [[ "$hit_n" =~ ^[0-9]+$ && "$hit_c" =~ ^[0-9]+$ ]] || continue
+            tracked_count[$hit_n]="$hit_c"
+            tracked_example[$hit_n]="$hit_p"
+        done < <(_manifest_gitignore_tracked_hits "$target" "${applicable[@]}")
+        [[ ${#tracked_count[@]} -gt 0 ]] || break
+
+        still_applicable=()
+        dropped=0
+        for ((k = 0; k < ${#applicable[@]}; k++)); do
+            if [[ -n "${tracked_count[$((k + 1))]:-}" ]]; then
+                dropped=$((dropped + 1))
+                # The example is a file name from the repository: control
+                # characters are shown as `?` so it cannot rewrite the line.
+                shown="${tracked_example[$((k + 1))]//[[:cntrl:]]/?}"
+                echo "${prefix}↩︎ skipped '${applicable[$k]}' — this repository tracks ${tracked_count[$((k + 1))]} file(s) it would ignore (e.g. ${shown}); new files beside them would stop being tracked. Add the rule yourself if that is what you want." >&2
+                continue
+            fi
+            still_applicable+=("${applicable[$k]}")
+        done
+        applicable=(${still_applicable[@]+"${still_applicable[@]}"})
+        # The bound: a pass that reported hits and dropped nothing (an index
+        # outside the block) would otherwise be asked the same question forever.
+        [[ "$dropped" -gt 0 ]] || break
+    done
 
     if [[ ${#applicable[@]} -eq 0 ]]; then
         printf '%s:current\n' "$base"
