@@ -47,7 +47,11 @@ _manifest_time_maybe_cleanup_cache() {
     [ $((now - last)) -lt "$period" ] && return 0
 
     mkdir -p "$cache_dir" 2>/dev/null || return 0
-    find "$cache_dir" -type f -name "*.cache*" -mmin +"$((period / 60))" -delete 2>/dev/null || true
+    # Only this module's own file, and only directly in its directory (TRACKER
+    # §3). The root comes from MANIFEST_CLI_CACHE_DIR, so a tree-wide
+    # `-name "*.cache*"` deleted any stale file with "cache" in its name under
+    # wherever that variable pointed. The name is _manifest_time_cache_file's.
+    find "$cache_dir" -maxdepth 1 -type f -name "timestamp.cache" -mmin +"$((period / 60))" -delete 2>/dev/null || true
     printf '%s\n' "$now" > "$cleanup_marker" 2>/dev/null || true
 }
 

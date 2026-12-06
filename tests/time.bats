@@ -298,3 +298,24 @@ EOF
     # Defaults are fully replaced: no Cloudflare/Google/Apple bullets.
     refute grep -q "• https://www.cloudflare.com" <<<"$output"
 }
+
+# TRACKER §3. The cache root comes from MANIFEST_CLI_CACHE_DIR, and the cleanup
+# ran `find … -name "*.cache*" -delete` through the whole tree under it: any
+# stale file with "cache" in its name, at any depth, whoever wrote it. The
+# module writes one file there, so the cleanup removes that file and no other.
+@test "time: the cache cleanup removes only the module's own stale file, and nothing beneath or beside it" {
+    local cache_dir
+    cache_dir=$(_manifest_time_cache_dir)
+    mkdir -p "$cache_dir/sub/deeper"
+    echo "ours" > "$cache_dir/timestamp.cache"
+    echo "someone else's" > "$cache_dir/browser.cache"
+    echo "someone else's" > "$cache_dir/sub/index.cache.db"
+    echo "someone else's" > "$cache_dir/sub/deeper/timestamp.cache"
+    touch -m -t 202001010000 "$cache_dir/timestamp.cache" "$cache_dir/browser.cache" \
+        "$cache_dir/sub/index.cache.db" "$cache_dir/sub/deeper/timestamp.cache"
+    _manifest_time_maybe_cleanup_cache
+    [ ! -f "$cache_dir/timestamp.cache" ]        # positive control: it ran
+    [ -f "$cache_dir/browser.cache" ]
+    [ -f "$cache_dir/sub/index.cache.db" ]
+    [ -f "$cache_dir/sub/deeper/timestamp.cache" ]
+}
