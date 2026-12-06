@@ -140,7 +140,13 @@ _manifest_uninstall_print_artifact_plan() {
 
     local location binary config_file data_dir profile_file
     for location in "${install_locations[@]}"; do
-        echo "${indent}Would remove installation directory: $location"
+        # Say in the preview what the apply will do: a directory that is not a
+        # Manifest install is refused there, so it is not promised here.
+        if manifest_install_paths_is_owned_install_dir "$location"; then
+            echo "${indent}Would remove installation directory: $location"
+        else
+            echo "${indent}Would refuse installation directory: $location ($(manifest_install_paths_install_dir_refusal_reason "$location"); left untouched, and the run exits non-zero)"
+        fi
         found=1
     done
     for binary in "${cli_binaries[@]}"; do
@@ -224,6 +230,16 @@ remove_installation_directory() {
     local install_dir="$1"
 
     if [ -d "$install_dir" ]; then
+        # Ownership before the recursive remove. The list this function is fed
+        # includes whatever MANIFEST_CLI_INSTALL_LOCATION / _INSTALL_DIR name,
+        # and the guard below only blocks system roots and $HOME itself, so a
+        # variable aimed at any other directory reached `rm -rf` (TRACKER §3).
+        # A refusal is an error, not a skip: the caller counts it and the run
+        # exits non-zero, the same answer uninstall-cli.sh gives.
+        if ! manifest_install_paths_is_owned_install_dir "$install_dir"; then
+            echo "❌ Refusing to remove $install_dir: not a Manifest CLI install directory ($(manifest_install_paths_install_dir_refusal_reason "$install_dir")). Remove it by hand if you are certain."
+            return 1
+        fi
         manifest_install_paths_assert_destructive_target_safe "$install_dir" "rm install-dir"
         case $? in
             0) ;;

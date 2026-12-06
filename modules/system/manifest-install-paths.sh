@@ -356,6 +356,84 @@ manifest_install_paths_install_dirs() {
     done
 }
 
+# True when $1 is a directory Manifest may remove recursively: one of the two
+# locations the installer itself writes, or a directory carrying the shipped
+# Manifest payload.
+#
+# manifest_install_paths_install_dirs also yields whatever
+# MANIFEST_CLI_INSTALL_LOCATION / MANIFEST_CLI_INSTALL_DIR name, and every
+# caller of that list ends in a recursive removal. The destructive-target guard
+# below blocks an empty path, exact system roots and $HOME itself; it has no
+# ownership check, so `MANIFEST_CLI_INSTALL_DIR=/opt/homebrew manifest
+# uninstall -y` reached `rm -rf /opt/homebrew` (TRACKER §3). A directory named
+# by an environment variable must prove it is ours first.
+#
+# The evidence is the payload, not a sentinel file: a sentinel would exist only
+# in installs made after it was introduced. The layouts accepted:
+#   <dir>/current/modules/core/manifest-core.sh      state root, current link
+#   <dir>/runtime/<name>/modules/core/...            what install-cli.sh writes
+#                                                    (it names them v<X>; any
+#                                                    name is accepted)
+#                                                    under a custom
+#                                                    MANIFEST_CLI_INSTALL_LOCATION
+#                                                    (its `current` link is made
+#                                                    in the state root, not here)
+#   <dir>/modules/core/manifest-core.sh              earlier, flat
+#   <dir>/manifest.config.global.yaml                the state root's own config,
+#                                                    which outlives a runtime
+#                                                    tree never finished or
+#                                                    already half removed
+#
+# A directory with a `.git` entry in it (a directory, a file or a link) is not
+# an install, whatever else it contains. A checkout of the Manifest source
+# carries the flat layout exactly, and scripts/manifest-cli-wrapper.sh reads
+# MANIFEST_CLI_INSTALL_DIR as a CLI root, so a contributor who points that
+# variable at their checkout would otherwise have it removed, `.git` and
+# uncommitted work included. No installer writes a `.git`: install-cli.sh
+# copies a named list of folders and the formula installs `Dir["*"]`, which
+# skips dot entries. Two limits, both known: the canonical locations are
+# matched before this test, so one of those with a `.git` in it is still owned;
+# and a work tree whose git directory is kept elsewhere has no `.git` entry to
+# see (TRACKER §3 lists it as open).
+#
+# This is the one copy of the evidence. modules/system/manifest-uninstall.sh
+# calls it always; uninstall-cli.sh calls it whenever this module is loaded,
+# and without the module knows the two canonical locations and nothing else.
+manifest_install_paths_is_owned_install_dir() {
+    local dir="${1:-}" candidate marker
+    [ -n "$dir" ] && [ -d "$dir" ] || return 1
+    for candidate in \
+        "$(manifest_install_paths_global_state_dir)" \
+        "$(manifest_install_paths_legacy_install_dir)"; do
+        [ "$dir" = "$candidate" ] && return 0
+    done
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+        return 1
+    fi
+    for marker in \
+        "current/modules/core/manifest-core.sh" \
+        "modules/core/manifest-core.sh" \
+        "manifest.config.global.yaml"; do
+        [ -e "$dir/$marker" ] && return 0
+    done
+    for marker in "$dir"/runtime/*/modules/core/manifest-core.sh; do
+        [ -e "$marker" ] && return 0
+    done
+    return 1
+}
+
+# Why manifest_install_paths_is_owned_install_dir refused $1, as a clause for a
+# message. The two refusals are different facts and a contributor reading "no
+# payload found" about a checkout that plainly has one cannot act on it.
+manifest_install_paths_install_dir_refusal_reason() {
+    local dir="${1:-}"
+    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+        printf '%s\n' "it holds a .git, so it is a source checkout and not an install"
+    else
+        printf '%s\n' "no Manifest payload found, and it is not a canonical install location"
+    fi
+}
+
 manifest_install_paths_user_bin_dir() {
     echo "$HOME/.local/bin"
 }

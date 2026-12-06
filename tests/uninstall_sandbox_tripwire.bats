@@ -118,19 +118,28 @@ teardown() {
     if [ -d "/tmp/manifest-tripwire-decoy" ]; then
         rm -rf "/tmp/manifest-tripwire-decoy" 2>/dev/null || true
     fi
-    mkdir -p "/tmp/manifest-tripwire-decoy"
+    # The decoy carries a Manifest payload, so the ownership check passes and
+    # the sandbox guard is what refuses. With an empty decoy the ownership
+    # check refuses first and this test stays green with the guard deleted -
+    # found in review by deleting it. Status 3 is the guard's own answer; the
+    # ownership refusal returns 1.
+    mkdir -p "/tmp/manifest-tripwire-decoy/modules/core"
+    : > "/tmp/manifest-tripwire-decoy/modules/core/manifest-core.sh"
     run remove_installation_directory "/tmp/manifest-tripwire-decoy"
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 3 ]
     # The decoy directory MUST still exist — the tripwire blocked the rm.
     [ -d "/tmp/manifest-tripwire-decoy" ]
-    rmdir "/tmp/manifest-tripwire-decoy"
+    rm -rf "/tmp/manifest-tripwire-decoy"
 }
 
 @test "remove_installation_directory proceeds for sandboxed target" {
     # shellcheck disable=SC1090
     source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
     local sandboxed="$SCRATCH/fake-install"
-    mkdir -p "$sandboxed"
+    # A Manifest payload, so the ownership check (below in this file) passes
+    # and the sandbox guard is the only thing under test here.
+    mkdir -p "$sandboxed/modules/core"
+    : > "$sandboxed/modules/core/manifest-core.sh"
     run remove_installation_directory "$sandboxed"
     [ "$status" -eq 0 ]
     [ ! -d "$sandboxed" ]
@@ -399,4 +408,175 @@ EOF
     [ "$current_sum" = "$original_sum" ]
     refute ls "$decoy".manifest-backup-* >/dev/null 2>&1
     rm -rf "$decoy_dir"
+}
+
+# ============================================================================
+# Ownership: `manifest uninstall` removes only a directory that is a Manifest
+# install (TRACKER §3).
+#
+# manifest_install_paths_install_dirs also yields whatever
+# MANIFEST_CLI_INSTALL_LOCATION / MANIFEST_CLI_INSTALL_DIR name. The sandbox
+# guard above cannot tell a Manifest install from any other directory; these
+# tests hold the module to the same evidence uninstall-cli.sh requires. Every
+# target sits under $SCRATCH, so the sandbox guard allows it and the ownership
+# check is the only thing that can refuse.
+# ============================================================================
+
+@test "ownership: remove_installation_directory refuses a directory with no Manifest payload, and keeps its contents" {
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local foreign="$SCRATCH/someone-elses-data"
+    mkdir -p "$foreign/sub"
+    echo "irreplaceable" > "$foreign/sub/keep.txt"
+    run remove_installation_directory "$foreign"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 3 ]
+    [ "$(cat "$foreign/sub/keep.txt")" = "irreplaceable" ]
+    grep -qF "$foreign" <<<"$output"
+    grep -qF "not a Manifest CLI install directory" <<<"$output"
+}
+
+@test "ownership: positive control - each payload layout, and the canonical state dir, IS removed" {
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local current="$SCRATCH/custom-current" flat="$SCRATCH/custom-flat" state="$SCRATCH/custom-state"
+    local runtime="$SCRATCH/custom-location"
+    mkdir -p "$current/current/modules/core" "$flat/modules/core" "$state"
+    mkdir -p "$runtime/runtime/v1.2.3/modules/core"
+    : > "$current/current/modules/core/manifest-core.sh"
+    : > "$flat/modules/core/manifest-core.sh"
+    : > "$state/manifest.config.global.yaml"
+    # What install-cli.sh writes under a custom MANIFEST_CLI_INSTALL_LOCATION:
+    # the versioned runtime, with the `current` link made elsewhere.
+    : > "$runtime/runtime/v1.2.3/modules/core/manifest-core.sh"
+    # The canonical state dir needs no payload: the installer itself writes it.
+    mkdir -p "$HOME/.manifest-cli"
+    local dir
+    for dir in "$current" "$flat" "$state" "$runtime" "$HOME/.manifest-cli"; do
+        run remove_installation_directory "$dir"
+        [ "$status" -eq 0 ]
+        [ ! -e "$dir" ]
+    done
+}
+
+@test "ownership: the preview names an unowned directory as refused, never as 'Would remove'" {
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local foreign="$SCRATCH/someone-elses-data" owned="$SCRATCH/custom-flat"
+    mkdir -p "$foreign" "$owned/modules/core"
+    : > "$owned/modules/core/manifest-core.sh"
+    find_cli_binaries()    { :; }
+    is_homebrew_installed() { return 1; }
+    MANIFEST_CLI_INSTALL_DIR="$foreign" MANIFEST_CLI_INSTALL_LOCATION="$owned" \
+        run _manifest_uninstall_print_artifact_plan "  "
+    [ "$status" -eq 0 ]
+    # Presence control: the owned directory is still planned for removal, so
+    # the absence asserted next is not an empty plan.
+    grep -qF "Would remove installation directory: $owned" <<<"$output"
+    refute grep -qF "Would remove installation directory: $foreign" <<<"$output"
+    grep -qF "Would refuse installation directory: $foreign" <<<"$output"
+}
+
+@test "ownership: uninstall_manifest with MANIFEST_CLI_INSTALL_DIR aimed at a foreign directory leaves it intact and exits non-zero" {
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local foreign="$SCRATCH/someone-elses-data"
+    mkdir -p "$foreign"
+    echo "irreplaceable" > "$foreign/keep.txt"
+    find_cli_binaries()      { :; }
+    find_completion_files()  { :; }
+    is_homebrew_installed()  { return 1; }
+    cleanup_config_files()   { :; }
+    cleanup_environment_variables() { :; }
+    MANIFEST_CLI_INSTALL_DIR="$foreign" run uninstall_manifest "true" "true"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$foreign/keep.txt")" = "irreplaceable" ]
+}
+
+@test "ownership: a git checkout of the Manifest source is never an install, payload or not" {
+    # scripts/manifest-cli-wrapper.sh reads MANIFEST_CLI_INSTALL_DIR as a CLI
+    # root, so a contributor can have it pointed at their checkout. The
+    # checkout carries the flat payload exactly.
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local checkout="$SCRATCH/dev/manifest.cli"
+    mkdir -p "$checkout/modules/core"
+    : > "$checkout/modules/core/manifest-core.sh"
+    git init -q "$checkout"
+    echo "uncommitted work" > "$checkout/notes.txt"
+    # Presence control: without the .git it IS evidence, so the refusal below
+    # is the .git and nothing else.
+    local twin="$SCRATCH/dev/flat-install"
+    mkdir -p "$twin/modules/core"
+    : > "$twin/modules/core/manifest-core.sh"
+    run manifest_install_paths_is_owned_install_dir "$twin"
+    [ "$status" -eq 0 ]
+
+    run remove_installation_directory "$checkout"
+    [ "$status" -eq 1 ]
+    [ -d "$checkout/.git" ]
+    [ "$(cat "$checkout/notes.txt")" = "uncommitted work" ]
+    # The message gives the real reason. "No payload found" about a checkout
+    # that has one is a reason nobody can act on.
+    grep -q "holds a .git" <<<"$output"
+    refute grep -q "no Manifest payload found" <<<"$output"
+
+    # A linked worktree and a --separate-git-dir checkout have a .git FILE, and
+    # a link is a third shape; a directory-only test would miss all three.
+    local wt="$SCRATCH/dev/worktree-shaped" linked="$SCRATCH/dev/link-shaped"
+    mkdir -p "$wt/modules/core" "$linked/modules/core"
+    : > "$wt/modules/core/manifest-core.sh"
+    : > "$linked/modules/core/manifest-core.sh"
+    echo "gitdir: /elsewhere/.git/worktrees/x" > "$wt/.git"
+    ln -s /nonexistent/gitdir "$linked/.git"
+    run manifest_install_paths_is_owned_install_dir "$wt"
+    [ "$status" -ne 0 ]
+    run manifest_install_paths_is_owned_install_dir "$linked"
+    [ "$status" -ne 0 ]
+}
+
+@test "ownership: the standalone uninstall-cli.sh refuses the same directory, in its plan and in its apply" {
+    # The standalone script's is_owned_install_dir had no test of its own:
+    # forcing it true left every file green. It delegates to the shared
+    # predicate when the module is loaded, which is the case here.
+    local foreign="$SCRATCH/someone-elses-data" owned="$SCRATCH/custom-flat"
+    mkdir -p "$foreign" "$owned/modules/core"
+    echo "irreplaceable" > "$foreign/keep.txt"
+    : > "$owned/modules/core/manifest-core.sh"
+    export MANIFEST_CLI_INSTALL_DIR="$foreign" MANIFEST_CLI_INSTALL_LOCATION="$owned"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/uninstall-cli.sh"
+    found_binaries()          { :; }
+    found_configs()           { :; }
+    found_data_dirs()         { :; }
+    found_profile_files()     { :; }
+    brew_completion_targets() { :; }
+    brew_package_present()    { return 1; }
+    brew_tap_present()        { return 1; }
+
+    run is_owned_install_dir "$foreign"
+    [ "$status" -ne 0 ]
+    run is_owned_install_dir "$owned"
+    [ "$status" -eq 0 ]
+    # The standalone gives the shared predicate's answer, not an older copy's:
+    # a payload directory with a .git is a checkout. `./uninstall-cli.sh` from
+    # a checkout is the documented way to run it, so this is the case that
+    # matters most here. Red with the delegation deleted.
+    local checkout="$SCRATCH/dev-checkout"
+    mkdir -p "$checkout/modules/core"
+    : > "$checkout/modules/core/manifest-core.sh"
+    : > "$checkout/.git"
+    run is_owned_install_dir "$checkout"
+    [ "$status" -ne 0 ]
+
+    run print_plan
+    grep -qF "REFUSE dir:        $foreign" <<<"$output"
+    grep -qF "remove dir:        $owned" <<<"$output"
+
+    run apply_plan
+    [ "$status" -ne 0 ]
+    [ "$(cat "$foreign/keep.txt")" = "irreplaceable" ]
+    [ ! -e "$owned" ]                  # positive control: the apply ran
+    unset MANIFEST_CLI_INSTALL_DIR MANIFEST_CLI_INSTALL_LOCATION
 }

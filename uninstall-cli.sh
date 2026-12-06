@@ -210,19 +210,33 @@ is_owned_binary() {
 #   pre-§5.7 flat:  <dir>/modules/core/manifest-core.sh
 # plus the state-root's own global config, which survives a runtime tree that
 # was never finished or has already been half-removed.
+#
+# The predicate itself lives in modules/system/manifest-install-paths.sh
+# (manifest_install_paths_is_owned_install_dir), which `manifest uninstall`
+# reads too; this function is a call to it. Without that module there is no
+# second copy of the evidence here on purpose: the fallback INSTALL_DIRS above
+# is the canonical pair and nothing an environment variable named, so "is one
+# of the canonical locations" is the whole test, and anything else is refused.
 is_owned_install_dir() {
-    local dir="$1" candidate marker
+    local dir="$1" candidate
+    if declare -F manifest_install_paths_is_owned_install_dir >/dev/null 2>&1; then
+        manifest_install_paths_is_owned_install_dir "$dir"
+        return $?
+    fi
     [ -d "$dir" ] || return 1
     for candidate in "${CANONICAL_INSTALL_DIRS[@]}"; do
         [ "$dir" = "$candidate" ] && return 0
     done
-    for marker in \
-        "current/modules/core/manifest-core.sh" \
-        "modules/core/manifest-core.sh" \
-        "manifest.config.global.yaml"; do
-        [ -e "$dir/$marker" ] && return 0
-    done
     return 1
+}
+
+# The clause a refusal message gives as its reason.
+install_dir_refusal_reason() {
+    if declare -F manifest_install_paths_install_dir_refusal_reason >/dev/null 2>&1; then
+        manifest_install_paths_install_dir_refusal_reason "$1"
+    else
+        printf '%s\n' "it is not a canonical install location"
+    fi
 }
 
 # Permission bits of an existing file as an octal string (e.g. "644"); empty +
@@ -419,7 +433,7 @@ apply_plan() {
         # plan block whose targets can be named by an environment variable and
         # then classified privileged below, so it is the only one that needs it.
         if ! is_owned_install_dir "$f"; then
-            print_error "Refusing to remove $f: not a Manifest CLI install directory (no Manifest payload found, and it is not a canonical install location). Remove it by hand if you are certain."
+            print_error "Refusing to remove $f: not a Manifest CLI install directory ($(install_dir_refusal_reason "$f")). Remove it by hand if you are certain."
             REFUSED_INSTALL_DIRS=$((REFUSED_INSTALL_DIRS + 1))
             errors=$((errors + 1))
             continue
