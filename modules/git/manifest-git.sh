@@ -354,17 +354,34 @@ _manifest_yaml_toplevel_version_line() {
     ' "$1"
 }
 
+# Land a rewritten sync target on its file (TRACKER §3).
+#   _manifest_version_sync_land <target> <staged-file>
+# The staged file is the caller's own `mktemp "${target}.XXXXXX"`, and this
+# removes it either way. The rewrites used to stage in a temp with a FIXED name
+# (`<target>.manifest-sync.tmp`) and rename it over the target, which lost the
+# target's permission bits - a rename carries the temp's - and clobbered any
+# file that already had that name. manifest_replace_file_atomically keeps the
+# mode, checks the rename and leaves the target untouched on any failure.
+_manifest_version_sync_land() {
+    local target="$1" staged="$2" rc=0
+    manifest_replace_file_atomically "$target" "$staged" || rc=1
+    rm -f "$staged" 2>/dev/null
+    return "$rc"
+}
+
 _manifest_replace_line() {
     local target="$1"
     local line_number="$2"
     local replacement="$3"
-    local tmp="${target}.manifest-sync.tmp"
+    local staged
+    staged="$(mktemp "${target}.XXXXXX" 2>/dev/null)" || return 1
 
-    if awk -v n="$line_number" -v repl="$replacement" 'NR == n { print repl; next } { print }' "$target" > "$tmp" 2>/dev/null && mv "$tmp" "$target"; then
-        return 0
+    if awk -v n="$line_number" -v repl="$replacement" 'NR == n { print repl; next } { print }' "$target" > "$staged" 2>/dev/null; then
+        _manifest_version_sync_land "$target" "$staged"
+        return $?
     fi
 
-    rm -f "$tmp" 2>/dev/null
+    rm -f "$staged" 2>/dev/null
     return 1
 }
 
@@ -477,12 +494,15 @@ manifest_version_sync_apply() {
                 # silently rewrote a nested "version" that sorted first. Portable
                 # across BSD/GNU sed (numeric line address + -E, no GNU-only
                 # 0,/re/ and no in-place -i flag — this helper can run before the
-                # §5.11 GNU-userland PATH prepend), so we edit via a temp file.
-                local _tmp="${target}.manifest-sync.tmp"
-                if sed -E "${_line}s/(\"version\"[[:space:]]*:[[:space:]]*\")[^\"]*\"/\\1${new_version}\"/" "$target" > "$_tmp" 2>/dev/null && mv "$_tmp" "$target"; then
+                # §5.11 GNU-userland PATH prepend), so we edit via a temp file
+                # staged beside the target and landed by _manifest_version_sync_land.
+                local _tmp
+                if _tmp="$(mktemp "${target}.XXXXXX" 2>/dev/null)" \
+                    && sed -E "${_line}s/(\"version\"[[:space:]]*:[[:space:]]*\")[^\"]*\"/\\1${new_version}\"/" "$target" > "$_tmp" 2>/dev/null \
+                    && _manifest_version_sync_land "$target" "$_tmp"; then
                     echo "   ✅ version.sync: $target -> $new_version"
                 else
-                    rm -f "$_tmp" 2>/dev/null
+                    [ -n "${_tmp:-}" ] && rm -f "$_tmp" 2>/dev/null
                     echo "   ⚠️  version.sync: failed to update $target"
                 fi
                 ;;

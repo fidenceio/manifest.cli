@@ -321,3 +321,57 @@ JSON
     grep -qi "unsafe" <<<"$output"
     [ "$(jq -r '.version' package.json)" = "1.0.0" ]
 }
+
+# ---------------------------------------------------------------------------
+# TRACKER §3. The three rewrites staged their output in a temp with a FIXED
+# name beside the target (`<target>.manifest-sync.tmp`) and renamed it over the
+# target. Two things were lost: the target's permission bits, because a rename
+# carries the temp's bits, and any file that already had that name.
+# ---------------------------------------------------------------------------
+
+_mode_of() {
+    stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+
+@test "version-sync: a synced file keeps its permission bits (JSON, TOML and YAML)" {
+    printf '{\n  "name": "x",\n  "version": "1.0.0"\n}\n' > package.json
+    printf '[package]\nname = "x"\n' > unrelated.toml
+    printf 'version = "1.0.0"\nname = "x"\n' > app.toml
+    printf 'version: 1.0.0\nname: x\n' > chart.yaml
+    chmod 600 package.json
+    chmod 640 app.toml
+    chmod 755 chart.yaml
+    export MANIFEST_CLI_VERSION_SYNC="package.json,app.toml,chart.yaml"
+    run manifest_version_sync_apply "1.0.1"
+    [ "$status" -eq 0 ]
+    # Presence control: all three really were rewritten.
+    grep -q '"version": "1.0.1"' package.json
+    grep -q 'version = "1.0.1"' app.toml
+    grep -q 'version: 1.0.1' chart.yaml
+    [ "$(_mode_of package.json)" = "600" ]
+    [ "$(_mode_of app.toml)" = "640" ]
+    [ "$(_mode_of chart.yaml)" = "755" ]
+}
+
+@test "version-sync: a file already named <target>.manifest-sync.tmp is left alone" {
+    printf '{\n  "name": "x",\n  "version": "1.0.0"\n}\n' > package.json
+    printf 'version = "1.0.0"\n' > app.toml
+    echo "mine, json" > package.json.manifest-sync.tmp
+    echo "mine, toml" > app.toml.manifest-sync.tmp
+    export MANIFEST_CLI_VERSION_SYNC="package.json,app.toml"
+    run manifest_version_sync_apply "1.0.1"
+    [ "$status" -eq 0 ]
+    grep -q '"version": "1.0.1"' package.json
+    grep -q 'version = "1.0.1"' app.toml
+    [ "$(cat package.json.manifest-sync.tmp)" = "mine, json" ]
+    [ "$(cat app.toml.manifest-sync.tmp)" = "mine, toml" ]
+}
+
+@test "version-sync: nothing is left beside the target after a sync" {
+    printf '{\n  "version": "1.0.0"\n}\n' > package.json
+    printf 'version: 1.0.0\n' > chart.yaml
+    export MANIFEST_CLI_VERSION_SYNC="package.json,chart.yaml"
+    run manifest_version_sync_apply "1.0.1"
+    [ "$status" -eq 0 ]
+    [ "$(ls -A | sort | tr '\n' ' ')" = "chart.yaml package.json " ]
+}
