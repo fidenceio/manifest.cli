@@ -122,6 +122,10 @@ teardown() {
         [[ "$output" == *"/web' is itself a group root"* ]] || { echo "body '$body': $output" >&2; return 1; }
         [[ "$output" == *'empty or holds only comments'* ]] || { echo "body '$body': $output" >&2; return 1; }
         [[ "$output" == *'delete'*'manifest.fleet.config.yaml'* ]] || { echo "body '$body': $output" >&2; return 1; }
+        # Only the commands that load the members stop; plan fleet runs and leaves it out.
+        [[ "$output" == *"Commands that load this fleet's members"*"stop until it is resolved"* ]] || { echo "body '$body': $output" >&2; return 1; }
+        [[ "$output" == *"'manifest plan fleet' leaves it out"* ]] || { echo "body '$body': $output" >&2; return 1; }
+        [[ "$output" != *'Every command'* ]] || { echo "body '$body': $output" >&2; return 1; }
     done
 
     # A definition with content keeps the general message, without the empty-file cause.
@@ -139,6 +143,29 @@ teardown() {
     run _fleet_require_initialized ship
     [ "$status" -ne 0 ]
     [[ "$output" == *'is inside group'* ]]
+    # The user is standing in the fleet, so no advice to go and find one.
+    [[ "$output" == *"Command 'ship' stopped: resolve the problem above"* ]]
+    [[ "$output" != *'requires fleet mode'* ]]
+    [[ "$output" != *'Run from a directory containing'* ]]
+}
+
+@test "the requires-fleet-mode advice is given outside a fleet, and not below an unreadable definition" {
+    local outside="$SCRATCH/outside"
+    mkdir -p "$outside"
+    cd "$outside"
+    unset MANIFEST_CLI_FLEET_ACTIVE
+    run _fleet_require_initialized validate
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Command 'validate' requires fleet mode"* ]]
+    [[ "$output" == *'Run from a directory containing'* ]]
+
+    printf 'fleet: [\n' > "$GROUP_DIR/manifest.fleet.config.yaml"
+    cd "$GROUP_DIR/api"
+    run _fleet_require_initialized validate
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Cannot read fleet definition'* ]]
+    [[ "$output" == *"Command 'validate' stopped: resolve the problem above"* ]]
+    [[ "$output" != *'requires fleet mode'* ]]
 }
 
 @test "fleet init refuses a stale roster before creating manager or group files" {

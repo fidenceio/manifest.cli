@@ -922,7 +922,7 @@ _fleet_assert_direct_member() {
         # An empty or comments-only file is a root too (manifest_fleet_root_kind),
         # and is usually left over, so name that cause and its own remedy.
         if [[ "$(yq e -r 'tag' "$definition" 2>/dev/null)" == '!!null' ]]; then
-            log_error "Fleet member '$path' is itself a group root: its $definition is empty or holds only comments, and a file of that name still marks a fleet root. Every command for this fleet stops until it is resolved. If '$path' is not a fleet of its own, delete $definition; otherwise remove its row from this fleet's roster."
+            log_error "Fleet member '$path' is itself a group root: its $definition is empty or holds only comments, and a file of that name still marks a fleet root. Commands that load this fleet's members, 'manifest ship fleet' and its preview among them, stop until it is resolved, and 'manifest plan fleet' leaves it out. If '$path' is not a fleet of its own, delete $definition; otherwise remove its row from this fleet's roster."
             return 1
         fi
         log_error "Fleet member '$path' is itself a group root: it holds its own fleet definition. Remove its row from this fleet's roster, and release it from its own root."
@@ -955,6 +955,7 @@ _fleet_assert_direct_init_selections() {
 # RETURNS:
 #   0 if fleet mode is enabled
 #   1 if fleet mode is disabled
+#   2 if a fleet definition above is unreadable; the walk has already said why
 #
 # SIDE EFFECTS:
 #   Sets MANIFEST_CLI_FLEET_ROOT if fleet is found
@@ -996,7 +997,7 @@ is_fleet_mode_enabled() {
         fleet_root=$(find_fleet_root) || root_status=$?
         if [[ "$root_status" -eq 2 ]]; then
             MANIFEST_CLI_FLEET_ACTIVE="false"
-            return 1
+            return 2
         fi
     fi
 
@@ -1042,7 +1043,9 @@ is_fleet_mode_enabled() {
 #
 # RETURNS:
 #   0 on success
-#   1 if fleet mode is disabled or configuration invalid
+#   1 if fleet mode is disabled, or no fleet configuration file is found
+#   2 if a fleet was found but its definition or roster was refused; the
+#     refusal has already been logged, so callers add no "not a fleet" advice
 #
 # SIDE EFFECTS:
 #   Populates all MANIFEST_CLI_FLEET_* variables
@@ -1062,8 +1065,10 @@ load_fleet_config() {
         MANIFEST_CLI_FLEET_ROOT="$fleet_root"
     fi
 
-    if ! is_fleet_mode_enabled; then
-        return 1
+    local mode_status=0
+    is_fleet_mode_enabled || mode_status=$?
+    if [[ "$mode_status" -ne 0 ]]; then
+        return "$mode_status"
     fi
     # Finding the root only establishes scope. Subsequent commands must not
     # treat this process as initialized until the roster has passed validation.
@@ -1103,7 +1108,7 @@ load_fleet_config() {
     # Load per-service configuration from TSV + optional YAML overrides.
     # Propagate failure: a normalized-key collision between two member names
     # must refuse the whole load, not continue with merged config.
-    _load_all_service_configs "$MANIFEST_CLI_FLEET_ROOT" || return 1
+    _load_all_service_configs "$MANIFEST_CLI_FLEET_ROOT" || return 2
 
     local _svc_count=0
     for _ in $MANIFEST_CLI_FLEET_SERVICES; do _svc_count=$((_svc_count + 1)); done

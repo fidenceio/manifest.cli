@@ -193,13 +193,14 @@ _fleet_resolve_config() {
 #
 # RETURNS:
 #   0 if fleet is initialized and loaded
-#   1 if not in fleet mode or configuration failed to load
+#   1 if not in fleet mode
+#   2 if a fleet was found but refused; load_fleet_config has said why
 # -----------------------------------------------------------------------------
 _fleet_ensure_initialized() {
     if [[ "$MANIFEST_CLI_FLEET_ACTIVE" != "true" ]]; then
-        if ! load_fleet_config; then
-            return 1
-        fi
+        local load_status=0
+        load_fleet_config || load_status=$?
+        [[ "$load_status" -eq 0 ]] || return "$load_status"
     fi
     return 0
 }
@@ -213,9 +214,15 @@ _fleet_ensure_initialized() {
 #   $1 - Command name (for error message)
 # -----------------------------------------------------------------------------
 _fleet_require_initialized() {
-    local command="$1"
+    local command="$1" status=0
 
-    if ! _fleet_ensure_initialized; then
+    _fleet_ensure_initialized || status=$?
+    if [[ "$status" -eq 2 ]]; then
+        # The fleet was found and refused, and the refusal named the cause.
+        # Advice to go and find a fleet would send the user away from it.
+        log_error "Command '$command' stopped: resolve the problem above and run it again."
+        return 1
+    elif [[ "$status" -ne 0 ]]; then
         log_error "Command '$command' requires fleet mode"
         log_error "Either:"
         log_error "  1. Run from a directory containing manifest.fleet.config.yaml"
