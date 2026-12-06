@@ -89,3 +89,99 @@ set_origin() {
     MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run should_update_homebrew_for_repo
     [ "$status" -eq 0 ]
 }
+
+# ---------------------------------------------------------------------------
+# TRACKER §2(c). release.canonical_repo_slugs is split on commas, and `read`
+# stops at the first newline, so a value that is not a flat comma string was
+# narrowed to whatever its first line held and matched against that. The config
+# loader joins YAML lists before they reach a consumer; a value exported into
+# the process never passes the loader, which is the route these tests take.
+# A list that cannot be read grants nothing and says so.
+# ---------------------------------------------------------------------------
+
+@test "§2(c): a multi-line canonical slug list is refused, not narrowed to its first line" {
+    set_origin "git@github.com:other/repo.git"
+    export MANIFEST_CLI_CANONICAL_REPO_SLUGS=$'other/repo\nthird/repo'
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+    [ "$status" -ne 0 ]
+    grep -q "release.canonical_repo_slugs" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+}
+
+@test "§2(c): a YAML-shaped canonical slug list is refused with the reason, in each shape" {
+    set_origin "git@github.com:other/repo.git"
+    local shape
+    for shape in '[other/repo, third/repo]' '- other/repo' 'other/repo]'; do
+        export MANIFEST_CLI_CANONICAL_REPO_SLUGS="$shape"
+        MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+        [ "$status" -ne 0 ]
+        grep -q "release.canonical_repo_slugs" <<<"$output"
+    done
+}
+
+@test "§2(c): positive control - the documented comma form matches any entry, and prints nothing" {
+    set_origin "git@github.com:third/repo.git"
+    export MANIFEST_CLI_CANONICAL_REPO_SLUGS="other/repo, third/repo"
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "§2(c): an unreadable slug list does not make a structurally canonical checkout non-canonical" {
+    # The contract in manifest_is_canonical_repo: the list can widen or narrow
+    # the slug match, never the structural one. A refused list grants nothing
+    # by slug and leaves the structural answer alone.
+    mkdir -p "$SCRATCH/scripts" "$SCRATCH/formula" "$SCRATCH/modules"
+    : > "$SCRATCH/install-cli.sh"
+    : > "$SCRATCH/scripts/manifest-cli-wrapper.sh"
+    : > "$SCRATCH/formula/manifest.rb"
+    set_origin "git@github.com:other/repo.git"
+    export MANIFEST_CLI_CANONICAL_REPO_SLUGS=$'nobody/nothing\nother/repo'
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+    [ "$status" -eq 0 ]
+    grep -q "release.canonical_repo_slugs" <<<"$output"
+}
+
+@test "§2(c): a YAML flow list is refused with whitespace around it, and with only its opening bracket" {
+    # Every consumer trims its entries, so " [a, b] " used to slip past the
+    # bracket tests and its middle entry then matched.
+    set_origin "git@github.com:other/repo.git"
+    local shape
+    for shape in ' [nobody/x, other/repo, third/repo] ' '[nobody/x, other/repo' $'\t- other/repo'; do
+        export MANIFEST_CLI_CANONICAL_REPO_SLUGS="$shape"
+        MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+        [ "$status" -ne 0 ]
+        grep -q "release.canonical_repo_slugs" <<<"$output"
+    done
+}
+
+@test "§2(c): with no origin remote, an empty entry in the list does not match the empty slug" {
+    # "a/b,,c/d" holds an empty entry; a repository with no origin has an
+    # empty slug. The two must not be read as equal.
+    git remote remove origin 2>/dev/null || true
+    export MANIFEST_CLI_CANONICAL_REPO_SLUGS="a/b,,c/d"
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+    [ "$status" -ne 0 ]
+}
+
+@test "§2(c): a slug list that only begins with a newline is refused, not read as empty" {
+    set_origin "git@github.com:other/repo.git"
+    export MANIFEST_CLI_CANONICAL_REPO_SLUGS=$'\nnobody/x,other/repo'
+    MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+    [ "$status" -ne 0 ]
+    grep -q "release.canonical_repo_slugs" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+}
+
+@test "§2(c): a YAML-shaped slug list behind a carriage return or vertical tab is refused" {
+    # The consumers trim [:space:]; the detector trimmed spaces and tabs only,
+    # so "\r[a, b" reached the consumer as the entries "[a" and "b".
+    set_origin "git@github.com:other/repo.git"
+    local shape
+    for shape in $'\r[nobody/x,other/repo' $'nobody/x,other/repo]\r' $'\v- other/repo'; do
+        export MANIFEST_CLI_CANONICAL_REPO_SLUGS="$shape"
+        MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" run manifest_is_canonical_repo
+        [ "$status" -ne 0 ]
+        grep -q "release.canonical_repo_slugs" <<<"$output"
+    done
+}

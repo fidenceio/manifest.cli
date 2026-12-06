@@ -376,3 +376,100 @@ revision"
     [ "$status" -eq 0 ]
     [[ "$output" == resume-in-place\|20.1.1\|* ]]
 }
+
+# ---------------------------------------------------------------------------
+# TRACKER §2(c). version.components is a POSITIONAL list split on commas, and
+# `read` stops at the first newline. A value that is not a flat comma string
+# was narrowed to its first line and used: the names after it lost their
+# segments with no error. The config loader joins YAML lists before a consumer
+# sees them; a value exported into the process never passes the loader.
+# ---------------------------------------------------------------------------
+
+@test "§2(c): a multi-line version.components is refused, not narrowed to its first line" {
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision'
+    run manifest_version_components
+    [ "$status" -ne 0 ]
+    grep -q "version.components" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+    # Nothing from the readable first line is emitted as if it were the list.
+    refute grep -qx "major" <<<"$output"
+}
+
+@test "§2(c): with a multi-line version.components no name resolves to a segment" {
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision'
+    run manifest_version_level minor
+    [ "$status" -ne 0 ]
+    [ -z "$(grep -x '[0-9][0-9]*' <<<"$output" || true)" ]
+}
+
+@test "§2(c): a YAML-shaped version.components is refused as a list shape, in each shape" {
+    local shape
+    for shape in '[major, minor, patch]' '- major' 'major, minor]'; do
+        MANIFEST_CLI_VERSION_COMPONENTS="$shape"
+        run manifest_version_components
+        [ "$status" -ne 0 ]
+        grep -q "comma-separated" <<<"$output"
+    done
+}
+
+@test "§2(c): positive control - the documented comma form still resolves every name" {
+    MANIFEST_CLI_VERSION_COMPONENTS="major, minor,patch,revision"
+    run manifest_version_components
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(printf 'major\nminor\npatch\nrevision')" ]
+    run manifest_version_level revision
+    [ "$status" -eq 0 ]
+    [ "$output" = "4" ]
+}
+
+@test "§2(c): with a multi-line version.components the real writer leaves VERSION as it was" {
+    # The claim the migration guide makes: the release stops before any version
+    # is written. Before the fix the first line's names were used, so `minor`
+    # resolved and the bump went through.
+    export MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision'
+    [ "$(_writer 1.2.3 minor)" = "1.2.3" ]
+    # Positive control: the same bump with the readable form does write.
+    export MANIFEST_CLI_VERSION_COMPONENTS="major,minor,patch,revision"
+    [ "$(_writer 1.2.3 minor)" = "1.3.0" ]
+    unset MANIFEST_CLI_VERSION_COMPONENTS
+}
+
+@test "§2(c): a version.components that only begins with a newline is refused for the right reason" {
+    MANIFEST_CLI_VERSION_COMPONENTS=$'\nmajor,minor,patch'
+    run manifest_version_components
+    [ "$status" -ne 0 ]
+    grep -q "multiple lines" <<<"$output"
+    refute grep -q "is empty" <<<"$output"
+}
+
+@test "§2(c): the writer gives the list as the reason, not 'minor' as an invalid increment type" {
+    # bump_version is reached with the increment already chosen. Without its
+    # own check the refusal read "Invalid increment type: minor (must be patch,
+    # minor, major, or revision)" - true of nothing the user typed.
+    local w="$SCRATCH/w"
+    rm -rf "$w"; mkdir -p "$w"
+    printf '1.2.3\n' > "$w/VERSION"
+    export MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision'
+    MANIFEST_CLI_PROJECT_ROOT="$w" run bump_version minor
+    unset MANIFEST_CLI_VERSION_COMPONENTS
+    [ "$status" -ne 0 ]
+    grep -q "multiple lines" <<<"$output"
+    refute grep -q "Invalid increment type" <<<"$output"
+    [ "$(cat "$w/VERSION")" = "1.2.3" ]
+}
+
+@test "§2(c): a blank last entry is dropped, as before, not read as a refusal with nothing said" {
+    # The splitter's status became visible to its caller with the capture, and
+    # its loop ended on a failed `[ -n ]` for a blank last entry: exit 1, no
+    # message, for a list that names every segment.
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor,patch,\t'
+    run manifest_version_components
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(printf 'major\nminor\npatch')" ]
+
+    # Whitespace only names nothing, and says so.
+    MANIFEST_CLI_VERSION_COMPONENTS=' '
+    run manifest_version_components
+    [ "$status" -ne 0 ]
+    grep -q "is empty" <<<"$output"
+}

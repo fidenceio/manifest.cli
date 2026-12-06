@@ -182,3 +182,58 @@ assert_preview_clean() {
     [ -d "$SCRATCH/work/docs/stale-empty" ]
     [ -d "$SCRATCH/work/output" ]
 }
+
+# TRACKER §2(c). The parser asks whether a word is an increment and discards
+# the answer's output, so a refused version.components reached the user as
+# "Unknown option: minor" under a usage line that lists `minor`.
+@test "ship repo: an unreadable version.components is the reason on the screen, and nothing is written" {
+    setup_repo_with_archivable_docs
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision' run_manifest ship repo minor
+    [ "$status" -ne 0 ]
+    grep -q "version.components" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+    refute grep -q "Unknown option" <<<"$output"
+
+    # Nothing is written, asked of the APPLY route: a preview writes nothing
+    # whatever the list says, so asserting VERSION after one could not fail.
+    # Before the fix this run used the first line's names and wrote 1.3.0.
+    local commits_before
+    commits_before="$(git -C "$SCRATCH/work" rev-list --count HEAD)"
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision' run_manifest ship repo minor -y --local
+    [ "$status" -ne 0 ]
+    grep -q "multiple lines" <<<"$output"
+    [ "$(cat "$SCRATCH/work/VERSION")" = "1.2.3" ]
+    [ "$(git -C "$SCRATCH/work" rev-list --count HEAD)" = "$commits_before" ]
+    [ -z "$(git -C "$SCRATCH/work" tag)" ]
+
+    # Help is still help. A first cut stopped before the argument loop, and
+    # `ship repo --help` printed the refusal and exited 1.
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision' run_manifest ship repo --help
+    [ "$status" -eq 0 ]
+    refute grep -q "cannot be read" <<<"$output"
+
+    # Positive control: the same command with a readable list gets as far as a plan.
+    MANIFEST_CLI_VERSION_COMPONENTS="major,minor,patch,revision" run_manifest ship repo minor
+    refute grep -q "cannot be read" <<<"$output"
+    grep -q "1.3.0" <<<"$output"
+}
+
+# TRACKER §2(c), the fleet parser. It passes a word that did not resolve on as
+# a fleet argument and then finds no release type, so the user who typed one
+# was told "ship fleet requires a release type".
+@test "ship fleet: an unreadable version.components is the reason on the screen, and nothing is written" {
+    setup_repo_with_archivable_docs
+    MANIFEST_CLI_VERSION_COMPONENTS=$'major,minor\npatch,revision' run_manifest ship fleet minor -y --local
+    [ "$status" -ne 0 ]
+    grep -q "version.components" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+    refute grep -q "requires a release type" <<<"$output"
+    [ "$(cat "$SCRATCH/work/VERSION")" = "1.2.3" ]
+    [ -z "$(git -C "$SCRATCH/work" tag)" ]
+
+    # Control: a readable list and no release type is still the usage error.
+    MANIFEST_CLI_VERSION_COMPONENTS="major,minor,patch,revision" run_manifest ship fleet
+    [ "$status" -ne 0 ]
+    grep -q "requires a release type" <<<"$output"
+    refute grep -q "cannot be read" <<<"$output"
+}

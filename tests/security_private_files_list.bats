@@ -328,6 +328,27 @@ git:
     refute grep -q "No private files" <<<"$output"
 }
 
+@test "exported env: a value that only BEGINS with a newline makes the scan REFUSE, not scan an empty list" {
+    # `read` takes the empty first line, so the list is empty and the scan
+    # reports a clean repository over a tracked secret. A correction made
+    # during review trimmed the value before judging it and let this shape
+    # through; it was caught by a second review pass and never released.
+    track_file "mysecret.txt"
+    set_private_files_env $'\n.env,mysecret.txt'
+
+    run check_git_tracking "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "cannot be read" <<<"$output"
+    refute grep -q "No private files are being tracked" <<<"$output"
+
+    # And a trailing newline: refused as well, the same answer as before the
+    # detector was shared.
+    set_private_files_env $'.env,mysecret.txt\n'
+    run check_git_tracking "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "cannot be read" <<<"$output"
+}
+
 @test "exported env: a flow-sequence residue value makes the scan REFUSE" {
     track_file "mysecret.txt"
     set_private_files_env '[".env", "mysecret.txt"]'

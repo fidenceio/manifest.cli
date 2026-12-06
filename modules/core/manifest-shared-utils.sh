@@ -513,6 +513,53 @@ manifest_file_mode() {
 }
 
 # -----------------------------------------------------------------------------
+# Why a list-valued setting is not the flat comma string its consumer splits.
+#   manifest_comma_list_malformed_reason <raw-value>
+# Prints the reason and returns 0 when the value cannot be read as a comma
+# list; prints nothing and returns 1 when it can.
+#
+# Every list-valued key is consumed with `IFS=',' read -r -a`, and `read` stops
+# at the first newline - so a value that spans lines is NARROWED to its first
+# line, with no error, and the consumer acts on a list it was never given
+# (TRACKER §2(c)). The config loader joins YAML sequences before they reach a
+# consumer; a value exported into the process is applied on top of every YAML
+# layer and never passes the loader. A consumer that cannot read its own
+# configuration must fail, not narrow, and this is the one test for "cannot
+# read": a newline, or the residue of a YAML list that arrived unjoined.
+# None of these shapes can be a real entry in any of the lists that use it.
+# -----------------------------------------------------------------------------
+manifest_comma_list_malformed_reason() {
+    local raw="${1:-}" reason="" shape
+    # A newline ANYWHERE is refused, at either end too. The consumers split the
+    # value they were given, not a tidied copy: with a leading newline `read`
+    # takes the empty first line and the list is empty, which for the security
+    # scan means "no private files" and a clean report over a tracked secret.
+    # (A first cut of the trim below dropped newlines with the other
+    # whitespace and opened exactly that; found in review, never released.)
+    if [[ "$raw" == *$'\n'* ]]; then
+        reason="it spans multiple lines (a YAML list, not a comma-separated string)"
+    else
+        # The shape tests look past whitespace around the value - the same
+        # class every consumer trims its entries with. Every consumer trims, so
+        # " [a, b] " reached them as a list whose middle entries matched while
+        # the bracket tests, run on the untrimmed value, never fired. Trimming
+        # less than the consumers (spaces and tabs only, in a first cut) let
+        # "[.env,x" after a carriage return through as the entry "[.env". A
+        # newline cannot reach this trim: it is refused above.
+        shape="${raw#"${raw%%[![:space:]]*}"}"
+        shape="${shape%"${shape##*[![:space:]]}"}"
+        case "$shape" in
+            '- '*|'-') reason="it begins with a YAML block-sequence marker (\"- \")" ;;
+            '['*)      reason="it begins with \"[\" (a YAML flow sequence, not a comma-separated string)" ;;
+            *']')      reason="it ends with \"]\" (a YAML flow sequence, not a comma-separated string)" ;;
+        esac
+    fi
+    [[ -n "$reason" ]] || return 1
+    printf '%s\n' "$reason"
+    return 0
+}
+
+# -----------------------------------------------------------------------------
 # True when a file holds no text at all: zero bytes, or whitespace only.
 #   manifest_file_is_blank <file>
 #

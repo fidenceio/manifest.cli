@@ -568,6 +568,14 @@ manifest_ship_repo() {
                 return 0
                 ;;
             *)
+                # When version.components itself cannot be read, no increment
+                # name resolves and every one of them lands here. Say that,
+                # rather than calling `minor` an unknown option under a usage
+                # line that lists it (TRACKER §2(c)). Placed here and not ahead
+                # of the loop so `--help` still prints help.
+                if manifest_version_components_report_unusable; then
+                    return 1
+                fi
                 _render_help_error \
                     "Unknown option: $1" \
                     "manifest ship repo <patch|minor|major|revision> [--local] [--interactive]"
@@ -927,6 +935,12 @@ manifest_ship_fleet() {
     fi
 
     if [[ -z "$increment_type" ]]; then
+        # A name that did not resolve was passed on as a fleet argument, so an
+        # unreadable version.components ends here too. Give its reason first.
+        # The manager route returned above: it takes no increment.
+        if manifest_version_components_report_unusable; then
+            return 1
+        fi
         _render_help_error \
             "ship fleet requires a release type" \
             "manifest ship fleet <patch|minor|major|revision> [--local]"

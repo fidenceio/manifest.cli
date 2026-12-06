@@ -144,6 +144,20 @@ _manifest_version_component_names() {
         return 0
     fi
 
+    # Refuse a value that is not a flat comma string (TRACKER §2(c)). `read`
+    # below stops at the first newline, so a multi-line value used to yield
+    # only its first line's names, and every name after them silently lost its
+    # segment. Prints nothing on stdout, so no partial list can be consumed.
+    local malformed=""
+    malformed="$(manifest_comma_list_malformed_reason "$raw")" || malformed=""
+    if [ -n "$malformed" ]; then
+        printf '%s\n' \
+            "version.components (MANIFEST_CLI_VERSION_COMPONENTS) cannot be read: $malformed." \
+            "   Value: ${raw//$'\n'/\\n}" \
+            "   Expected a comma-separated string, e.g. \"major,minor,patch,revision\"." >&2
+        return 1
+    fi
+
     local item
     local -a items=()
     IFS=',' read -r -a items <<< "$raw"
@@ -152,6 +166,11 @@ _manifest_version_component_names() {
         item="${item%"${item##*[![:space:]]}"}"
         [ -n "$item" ] && printf '%s\n' "$item"
     done
+    # Explicit: a blank last entry ("a,b, ") leaves the test above as the last
+    # status, and since the caller captures this function's status, that read
+    # as a refusal - exit 1 with nothing said. A blank entry is dropped; the
+    # caller judges what is left.
+    return 0
 }
 
 # Emit the validated, ordered component names, one per line. Fails (with a
@@ -174,11 +193,18 @@ manifest_version_components() {
         esac
     fi
 
+    # Captured, not read through a process substitution: a substitution's
+    # exit status cannot be observed, so a refusal in the splitter (TRACKER
+    # §2(c)) would otherwise read as an empty list. Its diagnostic is already
+    # on stderr.
+    local names_text
+    names_text="$(_manifest_version_component_names)" || return 1
+
     local -a names=()
     local n
     while IFS= read -r n; do
         [ -n "$n" ] && names+=("$n")
-    done < <(_manifest_version_component_names)
+    done <<< "$names_text"
 
     if [ "${#names[@]}" -eq 0 ]; then
         echo "version.components is empty — expected an ordered list of segment names" >&2
@@ -211,6 +237,23 @@ manifest_version_components() {
     done
 
     printf '%s\n' "${names[@]}"
+}
+
+# Say why NO increment name resolves, when the reason is the list itself.
+# Returns 0, with manifest_version_components' own diagnostic on stderr, when a
+# configured version.components cannot be used; returns 1, silently, when the
+# list is fine or was never set.
+#
+# The argument parsers ask manifest_version_level whether a word is an
+# increment and discard its output, so a refused list (TRACKER §2(c)) reached
+# the user as "Unknown option: minor" under a usage line that lists `minor`.
+# They call this first, so the reason is what is on the screen.
+manifest_version_components_report_unusable() {
+    [ -n "${MANIFEST_CLI_VERSION_COMPONENTS:-}" ] || return 1
+    if manifest_version_components >/dev/null; then
+        return 1
+    fi
+    return 0
 }
 
 # Resolve an increment type to a 1-based segment index. Accepts a configured
@@ -327,10 +370,33 @@ manifest_is_canonical_repo() {
         # structurally canonical checkout non-canonical.
         allowed_slugs="fidenceio/manifest.cli"
     fi
+    # A list that cannot be read grants nothing by slug (TRACKER §2(c)). `read`
+    # stops at the first newline, so a multi-line value used to be narrowed to
+    # its first line and matched against that. Said once per process, on
+    # stderr; the structural test below still answers, because the list may
+    # widen or narrow the slug match and never the structural one.
+    local malformed=""
+    malformed="$(manifest_comma_list_malformed_reason "$allowed_slugs")" || malformed=""
+    if [ -n "$malformed" ]; then
+        if [ "${_MANIFEST_CLI_CANONICAL_SLUGS_REFUSAL_SHOWN:-}" != "$allowed_slugs" ]; then
+            _MANIFEST_CLI_CANONICAL_SLUGS_REFUSAL_SHOWN="$allowed_slugs"
+            printf '%s\n' \
+                "release.canonical_repo_slugs (MANIFEST_CLI_CANONICAL_REPO_SLUGS) cannot be read: $malformed." \
+                "   Value: ${allowed_slugs//$'\n'/\\n}" \
+                "   Expected a comma-separated string, e.g. \"org/repo,org/other\". No slug in it is treated as canonical." >&2
+        fi
+        allowed_slugs=""
+    fi
+    local -a allowed_array=()
     IFS=',' read -r -a allowed_array <<< "$allowed_slugs"
     local allowed=""
     for allowed in "${allowed_array[@]}"; do
-        if [ "$origin_slug" = "$allowed" ]; then
+        # Trimmed, like every other comma list: "a/b, c/d" is the documented
+        # shape with a space, and the untrimmed compare never matched " c/d".
+        allowed="${allowed#"${allowed%%[![:space:]]*}"}"
+        allowed="${allowed%"${allowed##*[![:space:]]}"}"
+        [ -n "$allowed" ] || continue
+        if [ -n "$origin_slug" ] && [ "$origin_slug" = "$allowed" ]; then
             return 0
         fi
     done

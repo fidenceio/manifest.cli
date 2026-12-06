@@ -87,13 +87,10 @@ _manifest_security_private_env_files() {
     # one (read stops there); the "- " / "[" / "]" tokens are the residue of a
     # YAML list that reached here unjoined, and a bare "-" opener means the same
     # thing. None of these can be a real private-file name.
+    # The test itself is manifest_comma_list_malformed_reason
+    # (manifest-shared-utils.sh), shared with the other list consumers.
     local malformed=""
-    case "$raw" in
-        *$'\n'*) malformed="it spans multiple lines (a YAML list, not a comma-separated string)" ;;
-        '- '*|'-') malformed="it begins with a YAML block-sequence marker (\"- \")" ;;
-        '['*)      malformed="it begins with \"[\" (a YAML flow sequence, not a comma-separated string)" ;;
-        *']')      malformed="it ends with \"]\" (a YAML flow sequence, not a comma-separated string)" ;;
-    esac
+    malformed="$(manifest_comma_list_malformed_reason "$raw")" || malformed=""
     if [ -n "$malformed" ]; then
         printf '%s\n' \
             "❌ security.private_files (MANIFEST_CLI_SECURITY_PRIVATE_ENV_FILES) cannot be read: $malformed." \

@@ -196,6 +196,9 @@ bump_version() {
     fi
     
     # Enhanced input validation
+    if manifest_version_components_report_unusable; then
+        return 1
+    fi
     if ! validate_increment_type "$increment_type"; then
         show_validation_error "Invalid increment type: $increment_type (must be patch, minor, major, or revision)"
         return 1
