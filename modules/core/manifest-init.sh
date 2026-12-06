@@ -32,9 +32,10 @@
 #   default and the real file is already present, leave the real file alone and
 #   report what the advice would add. Nothing is written beside it — the CLI is
 #   the source of the advised content and renders it on demand, so a stored copy
-#   would only duplicate and drift. Sole exception: an empty .gitignore
-#   (comments/blanks only) is treated as "no content yet" and may be filled
-#   once — see ensure_gitignore_smart.
+#   would only duplicate and drift. Sole exception: a blank .gitignore
+#   (zero bytes or whitespace only - no text at all) is treated as "no content
+#   yet" and may be filled once — see ensure_gitignore_smart. A file of
+#   comments is text somebody wrote and is NOT covered by the exception.
 #
 #   manifest_gitignore_upgrade is consistent with this, not an exception to it:
 #   it only ever APPENDS, so no existing line is overwritten, reordered, or
@@ -512,8 +513,8 @@ ensure_required_files() {
 
     # Deferred warnings
     if [[ "$gitignore_result" == ".gitignore:empty-overwrite" ]]; then
-        log_warning "An existing .gitignore had no entries and was overwritten with Manifest defaults."
-        log_warning "If the empty .gitignore was intentional, review and adjust as needed."
+        log_warning "An existing .gitignore was blank and was filled with Manifest defaults."
+        log_warning "If the blank .gitignore was intentional, review and adjust as needed."
     fi
 
     return 0
@@ -1640,8 +1641,9 @@ EOF
 
 # Smart .gitignore creation
 # - No .gitignore          → create .gitignore
-# - .gitignore with no entries (empty / only comments+blanks) → overwrite .gitignore
-# - .gitignore with entries → leave it alone; report any advised rules it lacks
+# - blank .gitignore (zero bytes / whitespace only) → overwrite .gitignore
+# - .gitignore with any text - rules, or only comments → leave it alone; report
+#   any advised rules it lacks
 #
 # ARGUMENTS:
 #   $1 - project root
@@ -1654,7 +1656,7 @@ EOF
 #
 # Output (stdout):
 #   ".gitignore"                 — created new file
-#   ".gitignore:empty-overwrite" — overwrote a .gitignore that had no real entries
+#   ".gitignore:empty-overwrite" — overwrote a blank .gitignore (no text at all)
 #   ".gitignore:preserved"       — existing .gitignore left untouched
 #   ".gitignore:upgraded:<n>"    — existing .gitignore gained <n> appended rules
 #
@@ -1676,30 +1678,24 @@ ensure_gitignore_smart() {
         return 0
     fi
 
-    # Count non-blank, non-comment lines (actual ignore entries).
-    # grep -c prints "0" and exits 1 when there are no matches — do NOT append
-    # another "0" via `|| echo 0` (that yields "0\n0" and breaks the arithmetic test).
-    local entry_count
-    entry_count=$(grep -cvE '^\s*$|^\s*#' "$gitignore_file" 2>/dev/null || true)
-    entry_count="${entry_count:-0}"
-    # Strip any accidental whitespace/newlines
-    entry_count="${entry_count//$'\n'/}"
-    entry_count="${entry_count//[[:space:]]/}"
-    [[ "$entry_count" =~ ^[0-9]+$ ]] || entry_count=0
-
-    if [[ "$entry_count" -eq 0 ]]; then
-        # .gitignore exists but has no real entries — overwrite
-        log_info "Existing .gitignore has no entries, overwriting with defaults..."
+    # Replace the file only when it holds no text at all (TRACKER §3(b)). This
+    # branch sits above the mode check, so it runs in `report` mode too; it
+    # used to count RULES and so replaced a file of comments - a documented
+    # placeholder - on every ship, with the warning printed after the write.
+    # A blank file is the one case where the replacement loses nothing.
+    if manifest_file_is_blank "$gitignore_file"; then
+        log_info "Existing .gitignore is blank, writing defaults..."
         if ! create_default_gitignore "$gitignore_file" "$project_root"; then
             log_error "Failed to overwrite .gitignore in $project_root"
             return 1
         fi
-        log_success "Overwrote empty .gitignore with best-practice defaults"
+        log_success "Filled blank .gitignore with best-practice defaults"
         echo ".gitignore:empty-overwrite"
         return 0
     fi
 
-    # Real .gitignore has entries — never clobber it, and never write beside it.
+    # The file holds text - rules, or only comments. Never clobber it, and
+    # never write beside it.
     if [[ "$mode" == "upgrade" ]]; then
         local upgrade_result
         upgrade_result="$(manifest_gitignore_upgrade "$gitignore_file")" || return 1

@@ -6,8 +6,9 @@
 #   missing real file  → create the real file (no .manifest extension)
 #   real file exists   → write/refresh <name>.manifest with latest Manifest defaults
 #   never touch the real file once it exists
-# Sole documented exception: empty .gitignore may be filled once
-# (ensure_gitignore_smart) — covered here.
+# Sole documented exception: a blank .gitignore (no text at all) may be filled
+# once (ensure_gitignore_smart) — covered here, with the comments-only file that
+# is NOT covered by it.
 
 load 'helpers/setup'
 
@@ -107,13 +108,86 @@ _writer_marker() {
     [ -z "$output" ]
 }
 
-@test "no-clobber exception: empty .gitignore may be filled once" {
-    printf '# comment only\n\n' > "$PROJ/.gitignore"
+@test "no-clobber exception: a blank .gitignore (no text at all) may be filled once" {
+    # Zero bytes, and whitespace only: nothing a person wrote, so nothing lost.
+    local shape
+    for shape in '' '\n\n' '  \n\t\n'; do
+        printf "$shape" > "$PROJ/.gitignore"
+        run ensure_gitignore_smart "$PROJ"
+        [ "$status" -eq 0 ]
+        grep -qx '.gitignore:empty-overwrite' <<<"$output"
+        grep -q 'Manifest CLI' "$PROJ/.gitignore"
+        [ ! -e "$PROJ/.gitignore.manifest" ]
+    done
+}
+
+# TRACKER §3(b). A .gitignore that holds comments and no rule is text somebody
+# wrote - the documented placeholder is the case that was reported - and the
+# default (report) mode promises the ship and fleet callers that it writes
+# nothing. It used to be counted as "empty" and replaced with ~200 lines.
+@test "no-clobber: a comments-only .gitignore is left byte-identical in report mode" {
+    printf '# intentionally empty - we use .git/info/exclude\n\n' > "$PROJ/.gitignore"
+    local before
+    before="$(sha256_of "$PROJ/.gitignore")"
     run ensure_gitignore_smart "$PROJ"
     [ "$status" -eq 0 ]
-    grep -qx '.gitignore:empty-overwrite' <<<"$output"
-    grep -q 'Manifest CLI' "$PROJ/.gitignore"
-    [ ! -e "$PROJ/.gitignore.manifest" ]
+    grep -qx '.gitignore:preserved' <<<"$output"
+    refute grep -q 'empty-overwrite' <<<"$output"
+    [ "$(sha256_of "$PROJ/.gitignore")" = "$before" ]
+}
+
+@test "no-clobber: the ship-time scaffold check leaves a comments-only .gitignore byte-identical" {
+    # ensure_required_files is what `manifest ship` reaches; it passes no mode,
+    # so this is the default the contract is about.
+    printf '1.0.0\n' > "$PROJ/VERSION"
+    printf '# intentionally empty - we use .git/info/exclude\n' > "$PROJ/.gitignore"
+    local before
+    before="$(sha256_of "$PROJ/.gitignore")"
+    run ensure_required_files "$PROJ"
+    [ "$status" -eq 0 ]
+    [ "$(sha256_of "$PROJ/.gitignore")" = "$before" ]
+    # The warning a fill prints. (This line once named the pre-fix wording,
+    # which no longer exists anywhere and so could not fail.)
+    refute grep -q 'filled with Manifest defaults' <<<"$output"
+}
+
+@test "no-clobber: a .gitignore in a legacy 8-bit encoding is text, not a blank file" {
+    # A CP1251 rule: every non-whitespace byte is invalid UTF-8. In a UTF-8
+    # locale grep's character class does not match such a byte, so the file
+    # read as blank and was replaced. Found in review, on macOS.
+    printf '\342\360\345\354\345\355\355\373\345\n' > "$PROJ/.gitignore"
+    local before
+    before="$(sha256_of "$PROJ/.gitignore")"
+    LC_ALL=en_US.UTF-8 run manifest_file_is_blank "$PROJ/.gitignore"
+    [ "$status" -ne 0 ]
+    LC_ALL=en_US.UTF-8 run ensure_gitignore_smart "$PROJ"
+    [ "$status" -eq 0 ]
+    grep -qx '.gitignore:preserved' <<<"$output"
+    [ "$(sha256_of "$PROJ/.gitignore")" = "$before" ]
+}
+
+@test "no-clobber: a file grep cannot read is never judged blank" {
+    # Blank means grep ran and found nothing. A grep that fails exits 2, and a
+    # bare `! grep -q` would call that blank and let the file be replaced.
+    # Stubbed so the test holds for root too, where every file is readable.
+    : > "$PROJ/.gitignore"
+    run manifest_file_is_blank "$PROJ/.gitignore"
+    [ "$status" -eq 0 ]                # positive control: a truly blank file
+    grep() { return 2; }
+    run manifest_file_is_blank "$PROJ/.gitignore"
+    unset -f grep
+    [ "$status" -ne 0 ]
+}
+
+@test "no-clobber: upgrade mode appends beneath a comments-only .gitignore and keeps every line of it" {
+    printf '# intentionally empty - we use .git/info/exclude\n# second line\n' > "$PROJ/.gitignore"
+    run ensure_gitignore_smart "$PROJ" upgrade
+    [ "$status" -eq 0 ]
+    grep -qE '^\.gitignore:upgraded:[0-9]+$' <<<"$output"
+    # The original text is still the head of the file, in order.
+    [ "$(head -n 2 "$PROJ/.gitignore")" = "$(printf '# intentionally empty - we use .git/info/exclude\n# second line')" ]
+    # Presence control: rules really were appended.
+    grep -q 'Added by Manifest' "$PROJ/.gitignore"
 }
 
 @test "no-clobber: dry-run --force never claims scaffold overwrite" {

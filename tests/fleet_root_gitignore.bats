@@ -507,7 +507,9 @@ arm_fixture() {
     case "$1" in
         create) : ;;
         empty-overwrite)
-            printf '# nothing here yet\n\n' > "$SCRATCH/.gitignore" ;;
+            # Blank: no text at all. A comments-only file is `preserved`
+            # (TRACKER §3(b)) and has its own test below.
+            printf '\n\n' > "$SCRATCH/.gitignore" ;;
         stale-out-of-step)
             # Ours, version line present, and one declared name it lacks.
             create_fleet_gitignore "$SCRATCH" >/dev/null
@@ -597,4 +599,34 @@ ALL_ARMS="create empty-overwrite stale-out-of-step stale-missing-version preserv
     grep -qxF '!/RUNBOOK.md' "$SCRATCH/.gitignore"
     # It does not claim the version line was missing: it was there.
     refute grep -qF "did not re-include" <<<"$output"
+}
+
+# TRACKER §3(b), the fleet-root twin. A root .gitignore that holds comments and
+# no rule is the operator's text; it was counted as empty and replaced with the
+# allowlist. It is `preserved` now, like any other file that is not ours.
+@test "§3(b): a comments-only fleet-root .gitignore is preserved byte-identical, and the decision says so" {
+    printf '# managed by hand - see RUNBOOK\n\n' > "$SCRATCH/.gitignore"
+    local before
+    before="$(sha256_of "$SCRATCH/.gitignore")"
+    run _fleet_gitignore_decision "$SCRATCH"
+    [ "$status" -eq 0 ]
+    [ "$output" = "preserved" ]
+    run create_fleet_gitignore "$SCRATCH"
+    [ "$status" -eq 0 ]
+    [ "${lines[-1]}" = ".gitignore:preserved" ]
+    [ "$(sha256_of "$SCRATCH/.gitignore")" = "$before" ]
+    # Kept, it hides nothing: the members show as untracked, so say so and
+    # how to get the allowlist (steward round 3, finding 7).
+    [[ "$output" == *"holds only comments, so it was kept and no allowlist was written"* ]]
+    [[ "$output" == *"Delete the file"* ]]
+}
+
+@test "§3(b): positive control - a blank fleet-root .gitignore still receives the allowlist" {
+    : > "$SCRATCH/.gitignore"
+    run _fleet_gitignore_decision "$SCRATCH"
+    [ "$output" = "empty-overwrite" ]
+    run create_fleet_gitignore "$SCRATCH"
+    [ "$status" -eq 0 ]
+    [ "$output" = ".gitignore:empty-overwrite" ]
+    grep -qxF '/*' "$SCRATCH/.gitignore"
 }

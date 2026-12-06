@@ -513,6 +513,34 @@ manifest_file_mode() {
 }
 
 # -----------------------------------------------------------------------------
+# True when a file holds no text at all: zero bytes, or whitespace only.
+#   manifest_file_is_blank <file>
+#
+# This is the test for "replacing this file loses nothing" (TRACKER §3(b)). The
+# two .gitignore writers used to ask a different question - does it hold any
+# RULE - and so counted a file of comments as empty and wrote ~200 lines over a
+# placeholder somebody had written on purpose. A comment is text a person
+# wrote; only the absence of any text makes a replacement free.
+#
+# A missing or unreadable file is not blank: the callers decide "create"
+# separately, and an unreadable file must never be judged safe to replace.
+#
+# Two details, each found by a reviewer running it:
+#   - `LC_ALL=C`. In a UTF-8 locale grep does not match a byte that is not
+#     valid UTF-8, so a file written in a legacy 8-bit encoding with no ASCII
+#     character in it (a CP1251 rule, say) read as blank and was replaced.
+#     Byte-wise, any non-whitespace byte is text.
+#   - Blank means grep RAN and found nothing (status 1). A grep that could not
+#     read the file exits 2, and `! grep -q` would have called that blank too.
+# -----------------------------------------------------------------------------
+manifest_file_is_blank() {
+    local file="${1:-}" rc=0
+    [[ -n "$file" && -f "$file" && -r "$file" ]] || return 1
+    LC_ALL=C grep -q '[^[:space:]]' "$file" 2>/dev/null || rc=$?
+    [[ "$rc" -eq 1 ]]
+}
+
+# -----------------------------------------------------------------------------
 # Replace a file's contents atomically, keeping its permission bits (TRACKER §3).
 #   manifest_replace_file_atomically <target> <source-file | ->
 #

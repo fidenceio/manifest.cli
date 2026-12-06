@@ -156,11 +156,11 @@ _fleet_ensure_gitignores() {
     # Deferred warnings for empty-overwrite repos
     if [[ ${#overwritten_repos[@]} -gt 0 ]]; then
         echo ""
-        log_warning "The following repos had an existing .gitignore with no entries, which was overwritten with Manifest defaults:"
+        log_warning "The following repos had a blank .gitignore, which was filled with Manifest defaults:"
         for repo_name in "${overwritten_repos[@]}"; do
             log_warning "  • $repo_name"
         done
-        log_warning "If any empty .gitignore was intentional, review and adjust as needed."
+        log_warning "If any blank .gitignore was intentional, review and adjust as needed."
     fi
 }
 
@@ -1154,13 +1154,10 @@ _fleet_gitignore_decision() {
         echo "preserved-stale"; return 0
     fi
 
-    local entry_count
-    entry_count=$(grep -cvE '^\s*$|^\s*#' "$gitignore_file" 2>/dev/null || true)
-    entry_count="${entry_count:-0}"
-    entry_count="${entry_count//$'\n'/}"
-    entry_count="${entry_count//[[:space:]]/}"
-    [[ "$entry_count" =~ ^[0-9]+$ ]] || entry_count=0
-    if [[ "$entry_count" -eq 0 ]]; then
+    # Only a file with no text at all is replaced (TRACKER §3(b)). This used to
+    # count rules, so a root .gitignore of comments - the operator's own text -
+    # read as empty and was overwritten with the allowlist.
+    if manifest_file_is_blank "$gitignore_file"; then
         echo "empty-overwrite"; return 0
     fi
     echo "preserved"
@@ -1281,7 +1278,13 @@ create_fleet_gitignore() {
 
     # A curated .gitignore is already here and is not the allowlist. Never touch
     # it, and never write beside it — the coordination-repo allowlist is short
-    # enough to state directly.
+    # enough to state directly. A file of comments alone was overwritten until
+    # the comments-only change; it is kept now, and it hides nothing, so say
+    # what that leaves and how to get the allowlist.
+    if ! grep -qvE '^[[:space:]]*(#|$)' "$gitignore_file" 2>/dev/null \
+       && declare -F log_warning >/dev/null 2>&1; then
+        log_warning "Fleet root .gitignore holds only comments, so it was kept and no allowlist was written. Member folders show as untracked in the coordination repository. Delete the file and run the command again to get the allowlist, or add '/*' and the re-include lines yourself."
+    fi
     echo ".gitignore:preserved"
     return 0
 }
