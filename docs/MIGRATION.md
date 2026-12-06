@@ -12,7 +12,186 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A fleet root can carry its documentation, and says what it is not carrying — the newest change; its release is the first CHANGELOG entry that mentions `carry_docs`
+## A fleet stops at a group's root, and locks every member before it ships — the newest change; its release is the first CHANGELOG entry that mentions `group root`
+
+**What changed.** Four changes to how Manifest finds a fleet and ships it. Each of them
+can make a command that used to succeed exit non-zero.
+
+**Only a fleet definition makes a fleet root.**
+
+- *What changed.* A folder used to be a fleet root whenever it held a
+  `manifest.fleet.config.yaml`. It is still a root when that file has a top-level
+  `fleet:` map, which every `manifest init fleet` writes, or `fleet:` with no value, or
+  holds no content at all
+  (empty, blank lines or comments). A file with other content and no `fleet:` key,
+  such as a member's own file holding `team: payments`, no longer makes its folder a
+  root, so that member is read as part of the fleet above it again. A file Manifest
+  cannot classify is now an error: `fleet:` set to a single value such as
+  `fleet: demo`, `fleet:` set to a list, a file that is a list or a single value, a
+  file with more than
+  one YAML document, and YAML that does not parse. Manifest prints
+  `Cannot read fleet definition: <path>`, then what is wrong with the file and how to
+  fix it, and stops loading configuration for every repository in that folder or
+  below it, `manifest ship repo` included. Discovery and `manifest plan fleet` do not
+  stop: they leave that folder out, as they leave out a group's.
+  The search upward for a fleet root used by fleet commands stopped after ten folders.
+  It now goes to `/`, as configuration loading always did.
+- *Who is affected.* A fleet whose root file has content but no `fleet:` key, and
+  anyone with an unclassifiable file of that name in a repository they release or in
+  any folder above it.
+- *What to do.* Give the root file a `fleet:` map, for example
+  `fleet: {name: <name>}`. Fix or delete a stray file.
+
+**A fleet's roster cannot list a repository that belongs to another fleet inside it.**
+
+- *What changed.* A folder below the fleet root that holds its own fleet definition is
+  the root of a group. Discovery no longer lists that folder or anything in it. A
+  roster row, an adoption plan entry, `manifest add fleet` or `manifest reconcile fleet`
+  that points inside it is refused before any member changes, with
+  `Fleet member '<path>' is inside group '<group root>'. Remove its row from this fleet's roster.`
+  A row that names the group root itself gets
+  `Fleet member '<path>' is itself a group root: it holds its own fleet definition.`
+  followed by the same remedy. When that folder's file is empty or holds only
+  comments, the message says so instead and gives its own remedy: delete the file if
+  the folder is not a fleet of its own. Such a file is a leftover more often than a
+  group. The roster is checked whenever it is loaded, so such a row stops the fleet
+  commands that load it, previews included: `ship fleet`, `ship fleet manager`,
+  `validate`, `update`, `discover`, `docs`, `cleanup` and `init fleet`.
+  `status fleet` and `revert fleet` still run, and `plan fleet` leaves the row out
+  without a message.
+- *Who is affected.* A fleet that holds another fleet in one of its folders.
+- *What to do.* Remove those rows from the outer fleet's `manifest.fleet.tsv`, and
+  release the inner fleet from its own root. Groups that the outer fleet can release
+  are planned: see the [fleet managers and groups design](FLEET_MANAGER_DESIGN.md).
+
+**`manifest init fleet` refuses inside an existing fleet.**
+
+- *What changed.* Run in a folder below a fleet root, it now stops with
+  `'<folder>' is already inside fleet '<root>'. Run fleet init from that root.` and
+  writes nothing.
+- *Who is affected.* Anyone who ran `manifest init fleet` from a folder inside a fleet.
+- *What to do.* Run it from the fleet root.
+
+**A fleet ship locks every member before it changes any.**
+
+- *What changed.* `manifest ship fleet` used to lock only the fleet, and each member's
+  release skipped the member's own lock, so a direct `manifest ship repo` of a member
+  could run at the same time. The fleet ship now takes every member's lock before its
+  first change. If one is held, it stops with
+  `Cannot lock fleet member <name>: another release of that repository is running.`
+  and `No member release was started.`, and nothing changes. `manifest revert fleet`
+  names the member's path the same way. The lock is now shared by every worktree of a
+  repository, so two releases from two worktrees of one repository no longer run at
+  the same time. Two roster rows that resolve to one folder, for example a row and a
+  symlink to it, are refused with
+  `Fleet members <a> and <b> share one Git repository. Select one release checkout.`
+  A row naming a linked worktree is still skipped as not a Git repository, as before.
+- *Who is affected.* Anyone who releases a member directly while a fleet ship runs,
+  releases from two worktrees at once, or lists one member twice under two paths.
+- *What to do.* Repeat the command once the other release finishes. Remove one of two
+  rows that name the same checkout.
+
+## Writes that reached further than you asked now stop short — its release is the first CHANGELOG entry that mentions `comments-only`
+
+**What changed.** Eight places where Manifest removed, replaced or narrowed something
+you had not asked it to touch. Two of them can make a command that used to succeed
+exit non-zero: the first and the sixth below.
+
+**`manifest uninstall` removes only a Manifest install.**
+
+- *What changed.* `manifest uninstall` and `manifest reinstall` remove the directory
+  named by `MANIFEST_CLI_INSTALL_DIR`. They used to remove it whatever it held. They
+  now refuse a directory that is not a Manifest install: the preview prints
+  `Would refuse installation directory: …` with the reason, and with `-y` the
+  directory is left alone and the command exits `1`. A directory named by that
+  variable with a `.git` in it is refused as a source checkout. The standalone
+  `uninstall-cli.sh`, which also reads `MANIFEST_CLI_INSTALL_LOCATION`, has refused a
+  directory with no Manifest files since v59.4.2 and now applies the same rule.
+- *Who is affected.* Anyone with the variable pointing somewhere other than an
+  install.
+- *What to do.* Unset the variable, or remove the directory yourself if you meant to.
+
+**A `.gitignore` that holds only comments is left alone.**
+
+- *What changed.* A `.gitignore` with comments and no rule was treated as empty, and
+  every `manifest ship` replaced it with the full default file. That also happened at
+  a fleet root, which got the allowlist written over it. A file is now replaced only
+  when it holds no text at all (zero bytes, or blank lines). With comments in it, a
+  ship writes nothing and lists the advised rules it lacks; `manifest init repo -y`
+  appends the rules beneath your comments. At a fleet root, a ship keeps the file,
+  writes no allowlist, and warns that the member folders show as untracked in the
+  coordination repository.
+- *Who is affected.* A repository or a fleet root whose `.gitignore` is a comment, for
+  example a note that the project uses `.git/info/exclude`.
+- *What to do.* Nothing in a repository. If you relied on the replacement, run
+  `manifest init repo -y`. At a fleet root, delete the file and run the command again
+  to get the allowlist; `manifest init repo -y` there would add repository rules, not
+  the allowlist.
+
+**`manifest init repo` does not start ignoring a folder you track.**
+
+- *What changed.* `manifest init repo -y` appends the advised rules your `.gitignore`
+  lacks. A rule that matches files the repository already tracks is now skipped and
+  named, with the count and one path. Before, the rule was appended: the tracked files
+  stayed tracked and every new file beside them was ignored, with nothing said.
+- *Who is affected.* A repository that tracks a folder the defaults ignore, such as
+  `docs/zArchive/` or `archive/`.
+- *What to do.* Nothing. Add the rule by hand if you do want it.
+
+**The cleanup removes empty folders under the docs folder only.**
+
+- *What changed.* Every `manifest ship` and `manifest docs cleanup -y` removed every
+  empty folder in the working copy. They now remove empty folders under the docs
+  folder only, and name each one. `manifest docs cleanup` lists them in its preview.
+- *Who is affected.* Anyone who keeps an empty placeholder folder, such as `output/` or
+  `logs/`. It is no longer removed.
+- *What to do.* Nothing.
+
+**An archived report is never overwritten.**
+
+- *What changed.* The archive step moves old `SECURITY_ANALYSIS_REPORT_v*` files into
+  `docs/zArchive/`. When a file of the same name was already there, the move replaced
+  it. The move is now skipped, a warning names the file, and it stays in `docs/`.
+- *Who is affected.* A repository with two reports that share a name.
+- *What to do.* Compare the two files, then rename or remove one.
+
+**`version.components` set as several lines is refused.**
+
+- *What changed.* `MANIFEST_CLI_VERSION_COMPONENTS` is a comma-separated list. A value
+  with a line break in it was cut at the first line and the remaining names were
+  dropped without an error. Manifest now refuses the value, and the release stops
+  before any version is written. A value that starts with `- ` or `[`, or ends with
+  `]`, is refused too, and the message names which of those shapes it found. While the
+  value is refused, every version change stops, a numeric one such as
+  `manifest bump-version 2` included.
+- *Who is affected.* Anyone who exports that variable as a multi-line value. A list
+  written in a config file is not affected: Manifest joins it before use.
+- *What to do.* Write it on one line: `major,minor,patch,revision`.
+
+**`release.canonical_repo_slugs` set as several lines matches nothing.**
+
+- *What changed.* `MANIFEST_CLI_CANONICAL_REPO_SLUGS` was cut at the first line in the
+  same way. Manifest now prints why it cannot read the value and treats no slug in it
+  as a match. Spaces around a comma are now ignored: `org/a, org/b` used to match
+  `org/a` only. An empty entry no longer matches anything. Before, a list such as
+  `x/y,,acme/widget`, `,x/y` or `,` counted a checkout as canonical when its origin
+  could not be read as `owner/repo`: no remote, or a URL such as
+  `ssh://git@host:22/org/repo`.
+- *Who is affected.* Anyone who exports that variable as a multi-line value, and
+  anyone whose list has an empty entry and who ships from such a checkout.
+- *What to do.* Write the value on one line, and name the checkout's slug in it if it
+  should count as canonical.
+
+**`version.sync` keeps each file's permissions.**
+
+- *What changed.* A release rewrote each `version.sync` file through a temporary file
+  named `<file>.manifest-sync.tmp`. The rewritten file took the default permissions,
+  and a file that already had that temporary name was replaced. The file now keeps its
+  permissions, and the temporary name is no longer used.
+- *Who is affected.* A repository whose synced file is not mode `644`.
+- *What to do.* Nothing. Restore the mode once if an earlier release changed it.
+
+## A fleet root can carry its documentation, and says what it is not carrying — its release is the first CHANGELOG entry that mentions `carry_docs`
 
 **What changed.** Seven things at a fleet coordination root, and one in the key scan
 that every repo ship runs. Two can stop a commit that used to go through: the second

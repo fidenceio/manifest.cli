@@ -21,8 +21,10 @@ does not merge the member repositories into the history of the root repository.
 | `manifest.fleet.plan.yaml` | The adoption and reconciliation plan that `manifest plan fleet -y` writes |
 | `manifest.config.yaml` / `manifest.config.local.yaml` (at the fleet root) | Manifest settings for the whole fleet. Every member inherits them as the read-only `fleet` config layer. See [User Guide — Configuration](USER_GUIDE.md#configuration). |
 
-`manifest.fleet.config.yaml` defines *what the fleet is*. Its presence is what makes a
-directory the fleet root. The two `manifest.config*.yaml` files beside it configure
+`manifest.fleet.config.yaml` defines *what the fleet is*. A top-level `fleet:` map,
+or `fleet:` with no value, marks the directory as a fleet root, and so does a file with
+no content (empty, blank lines or comments). `fleet:` set to a single value or a list is
+an error, not a root. The two `manifest.config*.yaml` files beside it configure
 *how Manifest behaves* for every member. They are a different mechanism.
 
 ## Fleet States And Vocabulary
@@ -51,6 +53,13 @@ column of the roster, and you change it by editing that column.
   member, because its new row is written with `SELECT` set to `true`.
 
 ### Depth
+
+Fleet discovery stops at a group's root: a folder inside the fleet that holds its own
+fleet definition, a `manifest.fleet.config.yaml` that marks a fleet root. A file of that
+name without a `fleet:` key, such as a member's own `team:` file, is not a stopping point.
+An empty or comments-only file of that name is one: it marks a root, as it did before
+67.0.0, so a leftover file in a member stops discovery there. The fleet's roster cannot list the group's manager or the
+group's repositories as its own members.
 
 Discovery walks down from the fleet root. A global **ceiling** limits how deep it goes:
 `MANIFEST_CLI_FLEET_MAX_DISCOVERY_DEPTH = 10`. The ceiling is a high safety limit, not
@@ -272,12 +281,14 @@ See [DOCS_SITE.md](DOCS_SITE.md).
 
 ## Current Limitations
 
-These are deliberate limits of scope, not pending work. Pending work is listed in
-[TRACKER.md](TRACKER.md).
+The [tracker](TRACKER.md) records pending work. The
+[fleet managers and groups design](FLEET_MANAGER_DESIGN.md) describes how a fleet would
+be managed from its own repository instead of a folder holding its members, and how
+groups, each holding one or more repositories, would extend the current flat fleet
+model.
 
 - Repo-scoped release commands do not accept a path selector. This is a Non-Goal in
   [NORTH_STAR.md](NORTH_STAR.md) until the repo-identity contract is redesigned.
 - Fleet release strategies are `direct`, `none` and `pr` (PR-gated, routed to
-  `manifest pr fleet`). Richer orchestration is out of scope. It would need explicit
-  config that does not exist and is not planned.
+  `manifest pr fleet`). Fleet shipping currently operates on a flat roster.
 - MCP fleet operations are read-only.

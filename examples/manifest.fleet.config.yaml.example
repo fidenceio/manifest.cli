@@ -9,8 +9,9 @@
 #   2. Customize for your microservices/polyrepo setup
 #   3. Run: manifest status fleet
 #
-# The filename matters: manifest.fleet.config.yaml is the sentinel whose presence
-# makes a directory the fleet root (_manifest_config_find_fleet_root).
+# A top-level fleet: map in manifest.fleet.config.yaml marks a fleet root, and so
+# do fleet: with no value and a file with no content (empty, blank lines or
+# comments). fleet: set to a single value or a list is an error, not a root.
 #
 # This file SHOULD be committed to version control.
 # Service-specific overrides go in each service's manifest.config.local.yaml

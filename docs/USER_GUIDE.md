@@ -7,7 +7,7 @@ config -> init -> ship
 ```
 
 - `config` sets your preferences.
-- `init` prepares a repository, or a group of repositories, for releasing.
+- `init` prepares a repository, or a fleet of repositories, for releasing.
 - `ship` makes the release.
 
 Two ideas appear throughout this guide:
@@ -38,7 +38,7 @@ you are, so a mistyped path can never release the wrong project.
 
 ### Fleet Scope
 
-A **fleet** is a group of separate Git repositories that you manage together. Two files
+A **fleet** is a set of separate Git repositories that you manage together. Two files
 define it:
 
 - `manifest.fleet.config.yaml` holds the fleet's settings. The folder that contains it
@@ -240,6 +240,20 @@ committed on top of the release it just pushed.
 If the working copy is clean and the latest commit already carries the tag for the
 current `VERSION`, there is nothing to release. `ship repo` says so and stops. Add
 `--force-bump` to cut a release anyway.
+
+### Commits that need a sign-off
+
+Some repositories have a hook that rejects a commit without a `Signed-off-by:` line.
+Manifest has no flag for this. It follows Git's own setting:
+
+```bash
+git config format.signOff true            # this repository
+git config --global format.signOff true   # every repository
+```
+
+With the setting on, every commit Manifest writes carries your sign-off. Without it, a
+hook that asks for one stops the commit, and Manifest prints the hook's message and
+this setting.
 
 ### What the automatic commit includes, and what it leaves out
 
