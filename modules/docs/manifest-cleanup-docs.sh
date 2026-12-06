@@ -138,8 +138,10 @@ _manifest_cleanup_worktree_roots() {
 }
 
 # Sweep temporary files. $1 = "apply" (default, deletes), "preview" (lists
-# only), or "summary" (adds rows to the shared dry-run summary instead of
-# echoing). Preview is what the mutating verbs' plan output calls; summary is
+# only), "summary" (adds rows to the shared dry-run summary instead of
+# echoing), or "list0" (prints the paths it would delete, NUL-delimited and
+# absolute, and nothing else on stdout — read by the directory sweep's preview,
+# which has to know what this sweep is about to empty). Preview is what the mutating verbs' plan output calls; summary is
 # what `manifest cleanup` calls.
 #
 # "summary" is a third MODE rather than a second candidate-selection routine on
@@ -230,6 +232,11 @@ cleanup_temp_files() {
             kept+=("$rel")
             continue
         fi
+        if [[ "$mode" == "list0" ]]; then
+            printf '%s\0' "$file"
+            swept=$((swept + 1))
+            continue
+        fi
         if [[ "$mode" == "preview" ]]; then
             echo "  • $rel"
             swept=$((swept + 1))
@@ -250,7 +257,9 @@ cleanup_temp_files() {
         fi
     done
 
-    if [[ "$mode" == "preview" ]]; then
+    if [[ "$mode" == "list0" ]]; then
+        return 0
+    elif [[ "$mode" == "preview" ]]; then
         [[ $swept -eq 0 ]] && echo "  • (none)"
     elif [[ "$mode" == "summary" ]]; then
         # Tracked hits are surfaced as `skip` rows so the summary shows the
@@ -588,11 +597,64 @@ manifest_cleanup_dispatch() {
     return 0
 }
 
-# Clean up empty directories. `.git` is pruned for the same reason as the file
-# sweep above: the old exact-match guard skipped `$root/.git` itself while
-# happily removing `.git/refs/tags` and its siblings.
+# True when the path $1 has a component named `.git`, in any letter case. On a
+# case-folding filesystem (macOS by default) `.GIT/refs` IS `.git/refs`, and
+# `pwd -P` keeps the spelling it was given, so a case-sensitive compare let a
+# docs.folder spelled that way through. Folding always is the safe direction:
+# on a case-sensitive filesystem a real `.GIT` directory is merely not swept.
+_manifest_cleanup_path_is_in_dot_git() {
+    local path="/${1#/}/"
+    [[ "${path,,}" == */.git/* ]]
+}
+
+# True when $1 looks like a git directory: a `.git`, or a bare repository under
+# any name. Both hold HEAD beside objects/ and refs/, and both keep empty
+# directories they need (refs/tags, objects/info).
+_manifest_cleanup_is_git_dir() {
+    [[ -f "$1/HEAD" && -d "$1/objects" && -d "$1/refs" ]]
+}
+
+# True when every entry directly inside $1 is already in the caller's `gone`
+# set — which includes the case of no entries at all. This is the one
+# definition of "empty" for the sweep below, in both modes. In apply the set
+# holds the directories this run removed, which really are gone. In preview it
+# holds the directories this run would remove AND the files the temporary-file
+# sweep would delete first, because the ship step runs that sweep before this
+# one: a directory holding only a `.DS_Store` is removed by the apply, so the
+# preview has to name it.
+_manifest_cleanup_dir_is_effectively_empty() {
+    local dir="$1" entry
+    while IFS= read -r -d '' entry; do
+        [[ -n "${gone[$entry]+set}" ]] || return 1
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+    return 0
+}
+
+# Remove empty directories under the docs tree. $1 = "apply" (default, removes)
+# or "preview" (lists only).
+#
+# Scope (TRACKER §3(e)). This runs as the `archive_sweep` ship step, on every
+# release, and it used to walk the whole work tree: any empty directory went,
+# so a deliberate `output/`, `logs/` or `tmp/` placeholder vanished with no
+# line in any plan. It now follows the file sweep's rule 3 above. The only
+# directories this module empties are the ones it moves files out of, and those
+# are under the docs tree; an empty directory anywhere else is somebody's, and
+# is left alone. Each removal is named, and `preview` names the same set
+# without removing anything.
+#
+# What it never enters, each found by running it:
+#   - a git directory, `.git` or bare: git needs its empty directories, and a
+#     bare mirror kept under docs/ lost `refs/` to the cascade below;
+#   - a docs tree that is itself inside a `.git` (docs.folder is unvalidated,
+#     and "inside the project root" does not mean "outside .git");
+#   - a docs tree that IS the project root (`docs.folder: .`), where "under the
+#     docs tree" would mean the whole work tree again;
+#   - the archive, which this module's own note says nothing modifies;
+#   - a linked worktree, as in the file sweep.
+# shellcheck disable=SC2120  # "preview" is passed by a caller in another file.
 cleanup_empty_dirs() {
-    log_info "Cleaning up empty directories..."
+    local mode="${1:-apply}"
+    [[ "$mode" == "preview" ]] || log_info "Cleaning up empty directories..."
 
     local root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
     local cleaned_count=0 dir wt
@@ -612,38 +674,112 @@ cleanup_empty_dirs() {
     }
     root="$resolved"
 
+    # The docs tree, proven to sit inside the root, outside any `.git`, and not
+    # to be the root itself. `docs.folder` is user-settable and unvalidated at
+    # load, so following it without these checks would let a config value steer
+    # `rmdir` — the hazard cleanup_temp_files closes the same way.
+    local docs_dir docs_real="" refused=""
+    docs_dir="$(get_docs_folder "$root")"
+    if [[ -d "$docs_dir" ]]; then
+        docs_real="$(_manifest_cleanup_realdir "$docs_dir")" || docs_real=""
+        if [[ -n "$docs_real" ]]; then
+            if ! _manifest_cleanup_is_inside "$root" "$docs_real"; then
+                refused="it resolves outside the project root"
+            elif [[ "$docs_real" == "$root" ]]; then
+                refused="it is the project root itself, so every empty directory in the work tree would be in scope"
+            elif _manifest_cleanup_path_is_in_dot_git "${docs_real#"$root"}"; then
+                refused="it resolves inside a .git directory"
+            fi
+        fi
+        if [[ -n "$refused" ]]; then
+            log_warning "Not sweeping empty directories under the docs folder — $refused:"
+            log_warning "  docs.folder → $docs_real"
+            docs_real=""
+        fi
+    fi
+    if [[ -z "$docs_real" ]]; then
+        if [[ "$mode" == "preview" ]]; then
+            echo "  • (none)"
+        else
+            log_info "No empty directories found"
+        fi
+        return 0
+    fi
+
     # Linked worktrees are excluded here for the same reason as in the file
     # sweep, and this function needed saying separately because it carries its
     # OWN `find` — the exclusion added to _manifest_cleanup_find never reached
     # it, and the first write-up of that fix wrongly described the behaviour as
     # fully repaired (TRACKER §3(f2)). Reproduced before fixing: a deliberate
     # `output/` placeholder inside a live worktree was removed, on every ship.
-    local -a wt_roots=()
-    mapfile -t wt_roots < <(_manifest_cleanup_worktree_roots "$root")
+    local -a keep_out=()
+    mapfile -t keep_out < <(_manifest_cleanup_worktree_roots "$root")
 
+    # The archive: nothing inside it is removed, and neither is the directory.
+    local zarchive_real=""
+    zarchive_real="$(_manifest_cleanup_realdir "$(MANIFEST_CLI_PROJECT_ROOT="$root" get_zarchive_dir)" 2>/dev/null)" || zarchive_real=""
+    [[ -n "$zarchive_real" ]] && keep_out+=("$zarchive_real")
+
+    # Collected first, then walked in reverse. `find` lists a directory before
+    # its children, so the reverse order reaches children first and a directory
+    # that held nothing but empty directories is itself empty by the time it is
+    # reached. (`-depth` would give that order directly, but it disables
+    # `-prune`, and `.git` must stay pruned.) A bare repository has no `.git`
+    # name to prune on, so git directories are also recognised by content and
+    # kept out, like a worktree.
+    local -a dirs=()
     while IFS= read -r -d '' dir; do
-        [[ -d "$dir" ]] || continue
-        [[ "$dir" == "$root" ]] && continue
-        [[ -z "$(ls -A "$dir" 2>/dev/null)" ]] || continue
+        dirs+=("$dir")
+        _manifest_cleanup_is_git_dir "$dir" && keep_out+=("$dir")
+    done < <(find "$docs_real" -name .git -type d -prune -o -type d -print0 2>/dev/null)
 
-        local in_worktree=false
-        for wt in "${wt_roots[@]}"; do
+    local rel i excluded
+    local -A gone=()
+    if [[ "$mode" == "preview" ]]; then
+        local doomed
+        while IFS= read -r -d '' doomed; do
+            gone[$doomed]=1
+        done < <(MANIFEST_CLI_PROJECT_ROOT="$root" cleanup_temp_files list0 2>/dev/null)
+    fi
+    for ((i = ${#dirs[@]} - 1; i >= 0; i--)); do
+        dir="${dirs[$i]}"
+        [[ -d "$dir" ]] || continue
+        [[ "$dir" == "$root" || "$dir" == "$docs_real" ]] && continue
+
+        excluded=false
+        for wt in ${keep_out[@]+"${keep_out[@]}"}; do
             [[ -n "$wt" ]] || continue
             if _manifest_cleanup_is_inside "$wt" "$dir"; then
-                in_worktree=true
+                excluded=true
                 break
             fi
         done
-        [[ "$in_worktree" == "true" ]] && continue
+        [[ "$excluded" == "true" ]] && continue
 
-        rmdir "$dir" 2>/dev/null && cleaned_count=$((cleaned_count + 1))
-    done < <(find "$root" -name .git -type d -prune -o -type d -empty -print0 2>/dev/null)
+        _manifest_cleanup_dir_is_effectively_empty "$dir" || continue
 
-    if [[ $cleaned_count -gt 0 ]]; then
+        rel="${dir#"$root"/}"
+        if [[ "$mode" == "preview" ]]; then
+            echo "  • $rel/"
+            gone[$dir]=1
+            cleaned_count=$((cleaned_count + 1))
+            continue
+        fi
+        if rmdir "$dir" 2>/dev/null; then
+            log_info "  removed empty directory: $rel/"
+            gone[$dir]=1
+            cleaned_count=$((cleaned_count + 1))
+        fi
+    done
+
+    if [[ "$mode" == "preview" ]]; then
+        [[ $cleaned_count -eq 0 ]] && echo "  • (none)"
+    elif [[ $cleaned_count -gt 0 ]]; then
         log_success "Removed $cleaned_count empty directories"
     else
         log_info "No empty directories found"
     fi
+    return 0
 }
 
 # Validate repository state
@@ -767,11 +903,10 @@ main_cleanup() {
     local zarchive_dir
     zarchive_dir="$(get_zarchive_dir)"
 
-    local moved_count=0 skipped_count=0
+    local moved_count=0 skipped_count=0 kept_existing_count=0
     local -a move_entries=()
     if [[ -n "$version" ]]; then
         log_info "Archiving previous version documentation..."
-        ensure_zarchive_dir
 
         local f filename
         while IFS= read -r f; do
@@ -800,6 +935,22 @@ main_cleanup() {
                 fi
             fi
 
+            # The archive is never overwritten (TRACKER §3(f)). A name that is
+            # already there stays as it is and the new file stays in docs/: the
+            # archivable pattern's stamp is optional, so two reports can share
+            # a name, and a plain `mv` replaced the archived one.
+            if [[ -e "$dest" || -L "$dest" ]]; then
+                log_warning "Not archiving ${filename} — zArchive/ already holds a file of that name, and the archive is never overwritten."
+                log_warning "  Left in place: ${f#"$MANIFEST_CLI_PROJECT_ROOT"/}. Compare the two, then rename or remove one."
+                kept_existing_count=$((kept_existing_count + 1))
+                continue
+            fi
+
+            # Created only now, when there is something to put in it. It used
+            # to be created on every run and removed again by the directory
+            # sweep; that sweep leaves the archive alone now, so an unconditional
+            # mkdir would leave an empty docs/zArchive/ in every repository.
+            ensure_zarchive_dir
             if mv "$f" "$dest" 2>/dev/null; then
                 log_success "Moved: ${filename} → zArchive/"
                 moved_count=$((moved_count + 1))
@@ -810,6 +961,9 @@ main_cleanup() {
         done < <(find "$(get_docs_folder "$MANIFEST_CLI_PROJECT_ROOT")" -maxdepth 1 -type f -name "*.md")
 
         log_success "Archived $moved_count files, skipped $skipped_count files"
+        if [[ "$kept_existing_count" -gt 0 ]]; then
+            log_warning "$kept_existing_count file(s) not archived: the archive already holds a file of the same name."
+        fi
     fi
 
     if [[ "$moved_count" -gt 0 ]]; then

@@ -171,15 +171,18 @@ _seed_all_five() {
 # still removed — without the second assertion this would pass against a sweep
 # that had simply stopped working.
 @test "no empty directory inside a linked git worktree is removed" {
-    git worktree add -q -b wt "$SCRATCH/wt" >/dev/null 2>&1 || skip "git worktree unavailable"
-    mkdir -p "$SCRATCH/wt/output"
-    mkdir -p "$SCRATCH/mine/placeholder"
+    # The sweep is scoped to the docs tree (TRACKER §3(e)), so the worktree
+    # sits under docs/ here: anywhere else it is out of reach for a different
+    # reason and this test would pass with the exclusion deleted.
+    git worktree add -q -b wt "$SCRATCH/docs/wt" >/dev/null 2>&1 || skip "git worktree unavailable"
+    mkdir -p "$SCRATCH/docs/wt/output"
+    mkdir -p "$SCRATCH/docs/mine/placeholder"
 
     run cleanup_empty_dirs
     [ "$status" -eq 0 ]
 
-    [ -d "$SCRATCH/wt/output" ]
-    [ ! -d "$SCRATCH/mine/placeholder" ]
+    [ -d "$SCRATCH/docs/wt/output" ]
+    [ ! -d "$SCRATCH/docs/mine/placeholder" ]
 }
 
 @test "cleanup prunes stale worktree records but never removes a live worktree" {

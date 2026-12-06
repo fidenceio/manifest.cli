@@ -1552,6 +1552,8 @@ EOF
                         # left to be discovered on apply (TRACKER §3).
                         echo "Would remove these temporary files:"
                         cleanup_temp_files preview
+                        echo "Would remove these empty directories under the docs folder:"
+                        cleanup_empty_dirs preview
                         manifest_execution_footer "manifest docs cleanup -y"
                         return 0
                     fi

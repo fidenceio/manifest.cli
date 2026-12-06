@@ -103,3 +103,56 @@ seed_audit_file() {
     [ -f "docs/RELEASE_v46.0.0.md" ]
     [ ! -f "docs/zArchive/RELEASE_v46.0.0.md" ]
 }
+
+# TRACKER §3(f). The module states that docs/zArchive/ is a read-only memory:
+# files enter by move only and nothing inside it is modified. The move had no
+# test for a name already there, so a second report with the same name (the
+# stamp is optional in the archivable pattern, so the names can repeat) replaced
+# the archived one.
+@test "§3(f): an archived report is never overwritten by a second report of the same name" {
+    seed_audit_file "46.0.0" "the NEW report"
+    git add docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md && git commit -q -m "seed"
+    printf '# Security audit v46.0.0\nthe ARCHIVED report\n' > docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md
+    local archived_before
+    archived_before="$(sha256_of docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md)"
+
+    run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    # The archive copy is byte-identical, and the new report was not lost: it
+    # is still where it was.
+    [ "$(sha256_of docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md)" = "$archived_before" ]
+    grep -q "the NEW report" docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md
+    # The run says which file it left and why.
+    grep -q "SECURITY_ANALYSIS_REPORT_v46.0.0.md" <<<"$output"
+    grep -q "already" <<<"$output"
+    # Nothing was moved, so the move log records no move for it.
+    refute grep -q "SECURITY_ANALYSIS_REPORT_v46.0.0.md" docs/zArchive/.archive-log.md
+}
+
+@test "§3(f): positive control - beside a refused name, a report with a free name is still archived and logged" {
+    seed_audit_file "46.0.0" "the NEW report"
+    seed_audit_file "46.1.0" "another report"
+    git add docs && git commit -q -m "seed"
+    printf 'the ARCHIVED report\n' > docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md
+
+    run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ ! -f "docs/SECURITY_ANALYSIS_REPORT_v46.1.0.md" ]
+    [ -f "docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.1.0.md" ]
+    grep -q "SECURITY_ANALYSIS_REPORT_v46.1.0.md" docs/zArchive/.archive-log.md
+    [ "$(cat docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md)" = "the ARCHIVED report" ]
+}
+
+@test "§3(f): a dangling symlink at the archive name is left alone, and the report stays in docs/" {
+    # `-e` is false for a dangling link, so the destination test needs `-L` too:
+    # without it `mv` replaces the link.
+    seed_audit_file "46.0.0" "the NEW report"
+    git add docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md && git commit -q -m "seed"
+    ln -s /nonexistent/elsewhere.md docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md
+
+    run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ -L docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+    [ "$(readlink docs/zArchive/SECURITY_ANALYSIS_REPORT_v46.0.0.md)" = "/nonexistent/elsewhere.md" ]
+    grep -q "the NEW report" docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md
+}

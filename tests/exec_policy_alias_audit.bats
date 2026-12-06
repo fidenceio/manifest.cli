@@ -166,3 +166,19 @@ assert_preview_clean() {
     [[ "$output" == *"Unknown command: prep"* ]]
     assert_no_writes "$before" "$(preview_snapshot)"
 }
+
+# TRACKER §3(e). The directory sweep had no preview at all; `manifest docs
+# cleanup` is the plan that names what it would remove. Through the real
+# entrypoint, because the line is printed by the dispatcher, not the sweep.
+@test "docs cleanup: the preview names the empty directories it would remove, and removes none" {
+    setup_repo_with_archivable_docs
+    mkdir -p "$SCRATCH/work/docs/stale-empty" "$SCRATCH/work/output"
+
+    run_manifest docs cleanup
+    [ "$status" -eq 0 ]
+    grep -q "Would remove these empty directories under the docs folder:" <<<"$output"
+    grep -q "docs/stale-empty/" <<<"$output"
+    refute grep -q "output/" <<<"$output"
+    [ -d "$SCRATCH/work/docs/stale-empty" ]
+    [ -d "$SCRATCH/work/output" ]
+}
