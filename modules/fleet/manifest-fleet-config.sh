@@ -55,6 +55,11 @@ if [[ -n "${_MANIFEST_CLI_FLEET_CONFIG_LOADED:-}" ]]; then
 fi
 _MANIFEST_CLI_FLEET_CONFIG_LOADED=1
 
+if ! declare -F manifest_fleet_root_walk >/dev/null; then
+    # shellcheck source=modules/core/manifest-discovery.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/../core/manifest-discovery.sh"
+fi
+
 # Module metadata (useful for debugging and version tracking)
 readonly MANIFEST_CLI_FLEET_CONFIG_MODULE_VERSION="1.0.0"
 readonly MANIFEST_CLI_FLEET_CONFIG_MODULE_NAME="manifest-fleet-config"
@@ -75,10 +80,6 @@ readonly MANIFEST_CLI_FLEET_CONFIG_MODULE_NAME="manifest-fleet-config"
 #   - "true"  : Force fleet mode, fail if no fleet found
 #   - "false" : Disable fleet mode entirely, operate as single repo
 readonly MANIFEST_CLI_FLEET_DEFAULT_MODE="auto"
-
-# Maximum directory depth to search for manifest.fleet.config.yaml when auto-detecting
-# Prevents infinite loops in deeply nested structures
-readonly MANIFEST_CLI_FLEET_DEFAULT_MAX_SEARCH_DEPTH=10
 
 # Filename for fleet configuration (can be customized per organization)
 readonly MANIFEST_CLI_FLEET_DEFAULT_CONFIG_FILENAME="manifest.fleet.config.yaml"
@@ -880,11 +881,11 @@ get_yaml_services() {
 #
 # ARGUMENTS:
 #   $1 - Starting directory (defaults to current directory)
-#   $2 - Maximum depth to search (defaults to MANIFEST_CLI_FLEET_DEFAULT_MAX_SEARCH_DEPTH)
+#   $2 - Optional maximum depth to search (defaults to the filesystem root)
 #
 # RETURNS:
 #   Echoes the absolute path to the fleet root (directory containing manifest.fleet.config.yaml)
-#   Returns 1 if no fleet configuration found
+#   Returns 1 if no fleet configuration found, 2 on an invalid definition
 #
 # EXAMPLE:
 #   if fleet_root=$(find_fleet_root "/path/to/service"); then
@@ -894,45 +895,50 @@ get_yaml_services() {
 #   fi
 # -----------------------------------------------------------------------------
 find_fleet_root() {
-    local start_dir="${1:-$(pwd)}"
-    local max_depth="${2:-$MANIFEST_CLI_FLEET_DEFAULT_MAX_SEARCH_DEPTH}"
-    local config_filename="${MANIFEST_CLI_FLEET_CONFIG_FILENAME:-$MANIFEST_CLI_FLEET_DEFAULT_CONFIG_FILENAME}"
+    manifest_fleet_root_walk "${1:-$PWD}" "${2:-}"
+}
 
-    # Resolve to absolute path
-    local current_dir
-    current_dir=$(cd "$start_dir" 2>/dev/null && pwd)
-
-    if [[ -z "$current_dir" ]]; then
-        log_error "Invalid starting directory: $start_dir"
-        return 1
-    fi
-
-    local depth=0
-
-    while [[ "$depth" -lt "$max_depth" ]]; do
-        # Check if fleet config exists in current directory
-        if [[ -f "$current_dir/$config_filename" ]]; then
-            log_debug "Fleet configuration found at: $current_dir"
-            echo "$current_dir"
-            return 0
-        fi
-
-        # Move to parent directory
-        local parent_dir
-        parent_dir=$(dirname "$current_dir")
-
-        # Check if we've reached the root
-        if [[ "$parent_dir" == "$current_dir" ]]; then
-            log_debug "Reached filesystem root without finding fleet config"
+# A legacy roster cannot delegate. Refuse a direct member that resolves to a
+# group, including an old row saved before discovery learned to prune.
+_fleet_assert_direct_member() {
+    local root="$1" path="$2" candidate scope status=0
+    [[ -n "$path" ]] || return 0
+    local probe="${path%/}"
+    # Adoption can target a path that has yet to be created. Resolve its
+    # closest existing parent so the same boundary applies before the move.
+    while [[ ! -d "$probe" && "$probe" == */* ]]; do
+        probe="${probe%/*}"
+        probe="${probe:-/}"
+    done
+    [[ -d "$probe" ]] || return 0
+    candidate="$(cd "$probe" && pwd -P)" || return 1
+    [[ "$candidate" == "${root%/}/"* ]] || return 0
+    scope="$(manifest_fleet_root_walk "$candidate" "" "$root")" || status=$?
+    [[ "$status" -ne 2 ]] || return 1
+    # Only the path itself can BE the group root; a destination that does not
+    # exist yet was resolved to its closest parent above, and is inside it.
+    if [[ "$scope" == "$candidate" && "$probe" == "${path%/}" ]]; then
+        local definition="$candidate/${MANIFEST_CLI_FLEET_CONFIG_FILENAME:-manifest.fleet.config.yaml}"
+        # An empty or comments-only file is a root too (manifest_fleet_root_kind),
+        # and is usually left over, so name that cause and its own remedy.
+        if [[ "$(yq e -r 'tag' "$definition" 2>/dev/null)" == '!!null' ]]; then
+            log_error "Fleet member '$path' is itself a group root: its $definition is empty or holds only comments, and a file of that name still marks a fleet root. Every command for this fleet stops until it is resolved. If '$path' is not a fleet of its own, delete $definition; otherwise remove its row from this fleet's roster."
             return 1
         fi
+        log_error "Fleet member '$path' is itself a group root: it holds its own fleet definition. Remove its row from this fleet's roster, and release it from its own root."
+        return 1
+    elif [[ -n "$scope" ]]; then
+        log_error "Fleet member '$path' is inside group '$scope'. Remove its row from this fleet's roster."
+        return 1
+    fi
+}
 
-        current_dir="$parent_dir"
-        depth=$((depth+1))
-    done
-
-    log_debug "Max search depth ($max_depth) reached without finding fleet config"
-    return 1
+_fleet_assert_direct_init_selections() {
+    local root="$1" selections="$2" name path
+    while IFS=$'\t' read -r name path _; do
+        [[ -n "$name" ]] || continue
+        _fleet_assert_direct_member "$root" "$root/${path#./}" || return 1
+    done <<< "$selections"
 }
 
 # -----------------------------------------------------------------------------
@@ -978,7 +984,7 @@ is_fleet_mode_enabled() {
     if [[ -n "$explicit_root" ]]; then
         # Use explicitly configured root
         if [[ -d "$explicit_root" ]]; then
-            fleet_root="$explicit_root"
+            fleet_root="$(cd "$explicit_root" && pwd -P)" || return 1
         else
             log_error "Configured MANIFEST_CLI_FLEET_ROOT does not exist: $explicit_root"
             MANIFEST_CLI_FLEET_ACTIVE="false"
@@ -986,7 +992,12 @@ is_fleet_mode_enabled() {
         fi
     else
         # Auto-detect fleet root
-        fleet_root=$(find_fleet_root)
+        local root_status=0
+        fleet_root=$(find_fleet_root) || root_status=$?
+        if [[ "$root_status" -eq 2 ]]; then
+            MANIFEST_CLI_FLEET_ACTIVE="false"
+            return 1
+        fi
     fi
 
     # Handle forced fleet mode
@@ -1054,6 +1065,9 @@ load_fleet_config() {
     if ! is_fleet_mode_enabled; then
         return 1
     fi
+    # Finding the root only establishes scope. Subsequent commands must not
+    # treat this process as initialized until the roster has passed validation.
+    MANIFEST_CLI_FLEET_ACTIVE=false
 
     # Set configuration file path
     local config_filename="${MANIFEST_CLI_FLEET_CONFIG_FILENAME:-$MANIFEST_CLI_FLEET_DEFAULT_CONFIG_FILENAME}"
@@ -1093,6 +1107,7 @@ load_fleet_config() {
 
     local _svc_count=0
     for _ in $MANIFEST_CLI_FLEET_SERVICES; do _svc_count=$((_svc_count + 1)); done
+    MANIFEST_CLI_FLEET_ACTIVE=true
     log_success "Fleet configuration loaded: $MANIFEST_CLI_FLEET_NAME ($_svc_count services)"
     return 0
 }
@@ -1186,6 +1201,8 @@ _load_all_service_configs() {
     if [[ ! -f "$tsv_file" ]]; then
         return 0
     fi
+    local canonical_fleet_root
+    canonical_fleet_root="$(cd "$fleet_root" && pwd -P)" || return 1
 
     # Normalized-key collision guard (TYPE-001): the tr mapping below folds
     # both '-' and '.' to '_', so distinct member names like `my-service` and
@@ -1239,6 +1256,7 @@ _load_all_service_configs() {
         if [[ -n "$path" ]] && [[ ! "$path" = /* ]]; then
             abs_path="$MANIFEST_CLI_FLEET_ROOT/${path#./}"
         fi
+        _fleet_assert_direct_member "$canonical_fleet_root" "$abs_path" || return 1
 
         # Base properties from TSV (inventory)
         printf -v "MANIFEST_CLI_FLEET_SERVICE_${var_name}_PATH" '%s' "$abs_path"
@@ -1637,6 +1655,7 @@ list_fleet_services() {
 
 export -f get_yaml_services
 export -f find_fleet_root
+export -f _fleet_assert_direct_member
 export -f is_fleet_mode_enabled
 export -f load_fleet_config
 export -f get_fleet_service_path

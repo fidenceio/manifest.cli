@@ -953,25 +953,15 @@ config_doctor() {
     fi
 }
 
-# Walk up from a starting directory to the nearest fleet root — the closest
-# ancestor (the directory itself included) that holds the fleet config file.
-# Echoes the canonical path and returns 0 when found; returns 1 otherwise.
-# Terminates at the filesystem root, so it can never loop. Kept local to the
-# config loader rather than reusing the fleet module's find_fleet_root, so core
-# carries no dependency on the fleet layer.
+if ! declare -F manifest_fleet_root_walk >/dev/null; then
+    # shellcheck source=modules/core/manifest-discovery.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/manifest-discovery.sh"
+fi
+
+# Configuration inherits from the closest fleet on disk, independent of the
+# command's explicit target. Both entry points classify roots the same way.
 _manifest_config_find_fleet_root() {
-    local start="$1"
-    local config_filename="${MANIFEST_CLI_FLEET_CONFIG_FILENAME:-manifest.fleet.config.yaml}"
-    local dir
-    dir="$(cd "$start" 2>/dev/null && pwd -P)" || return 1
-    while :; do
-        if [ -f "$dir/$config_filename" ]; then
-            printf '%s\n' "$dir"
-            return 0
-        fi
-        [ "$dir" = "/" ] && return 1
-        dir="$(dirname "$dir")"
-    done
+    manifest_fleet_root_walk "$1"
 }
 
 # Load configuration from YAML files
@@ -1028,10 +1018,11 @@ load_configuration() {
     # an inherited file can set recognized MANIFEST_CLI_* config and nothing
     # else. Skipped when the project IS the fleet root (Layers 2-3 already load
     # those files) and when the repo is not inside any fleet.
-    local canonical_project_root fleet_root
+    local canonical_project_root fleet_root fleet_root_status=0
     canonical_project_root="$(cd "$project_root" 2>/dev/null && pwd -P)" || canonical_project_root="$project_root"
-    if fleet_root="$(_manifest_config_find_fleet_root "$project_root")" \
-       && [ -n "$fleet_root" ] && [ "$fleet_root" != "$canonical_project_root" ]; then
+    fleet_root="$(_manifest_config_find_fleet_root "$project_root")" || fleet_root_status=$?
+    [[ "$fleet_root_status" -ne 2 ]] || return 1
+    if [[ -n "$fleet_root" && "$fleet_root" != "$canonical_project_root" ]]; then
         local fleet_shared="$fleet_root/manifest.config.yaml"
         if [ -f "$fleet_shared" ]; then
             echo "🔧 Inheriting fleet configuration from: manifest.config.yaml (Fleet: $fleet_root)" >&2

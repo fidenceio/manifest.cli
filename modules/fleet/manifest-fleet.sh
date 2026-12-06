@@ -1365,7 +1365,7 @@ _fleet_init() {
         fi
     fi
 
-    local target_dir="$(pwd)"
+    local target_dir="$(pwd -P)"
     local config_file="$target_dir/manifest.fleet.config.yaml"
     local start_file="$target_dir/manifest.fleet.tsv"
 
@@ -1392,6 +1392,10 @@ _fleet_init() {
         echo "  Or:         manifest init         (discover and register git repos)"
         return 1
     fi
+
+    local selected
+    selected=$(parse_start_tsv "$start_file") || return 1
+    _fleet_assert_direct_init_selections "$target_dir" "$selected" || return 1
 
     echo ""
     echo "╔══════════════════════════════════════════════════════════════════════╗"
@@ -1499,9 +1503,6 @@ EOF
     if [[ -f "$start_file" ]]; then
         echo ""
         echo "Reading selections from: $start_file"
-
-        local selected
-        selected=$(parse_start_tsv "$start_file")
 
         if [[ -z "$selected" ]]; then
             log_warning "No directories selected in $start_file"
@@ -5677,6 +5678,11 @@ fleet_add() {
     else
         echo "Type: Local path"
         echo "Path: $path_or_url"
+
+        local add_root add_path="$path_or_url"
+        add_root="$(cd "$MANIFEST_CLI_FLEET_ROOT" && pwd -P)" || return 1
+        [[ "$add_path" == /* ]] || add_path="$add_root/${add_path#./}"
+        _fleet_assert_direct_member "$add_root" "$add_path" || return 1
 
         # Auto-detect name
         if [[ -z "$service_name" ]]; then

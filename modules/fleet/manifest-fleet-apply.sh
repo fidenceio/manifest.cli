@@ -114,6 +114,7 @@ _fleet_validate_plan_file() {
     local root_dir="$2"
     local force="$3"
     local adopt_submodules="$4"
+    root_dir="$(cd "$root_dir" && pwd -P)" || return 1
 
     _fleet_plan_require_yq || return 1
     [[ -f "$plan_file" ]] || {
@@ -153,14 +154,21 @@ _fleet_validate_plan_file() {
         if ! _fleet_path_is_safe_relative "$source_path"; then
             log_error "Plan entry '$name' has unsafe source_path: $source_path"
             ((errors += 1))
+            continue
         fi
         if ! _fleet_path_is_safe_relative "$target_path"; then
             log_error "Plan entry '$name' has unsafe target_path: $target_path"
             ((errors += 1))
+            continue
         fi
 
         local source_abs="$root_dir/${source_path#./}"
         local target_abs="$root_dir/${target_path#./}"
+        if ! _fleet_assert_direct_member "$root_dir" "$source_abs" ||
+           ! _fleet_assert_direct_member "$root_dir" "$target_abs"; then
+            ((errors += 1))
+            continue
+        fi
 
         if [[ "$action" != "track" && ! -e "$source_abs" ]]; then
             log_error "Plan entry '$name' source does not exist: $source_path"
@@ -190,6 +198,8 @@ _fleet_validate_plan_file() {
             fi
             if [[ -z "$parent_path" ]]; then
                 log_error "Plan entry '$name' cannot adopt submodule without parent_path"
+                ((errors += 1))
+            elif ! _fleet_assert_direct_member "$root_dir" "$root_dir/${parent_path#./}"; then
                 ((errors += 1))
             elif ! _fleet_plan_is_git_work_tree "$root_dir/${parent_path#./}"; then
                 log_error "Plan entry '$name' parent is not a git repository: $parent_path"

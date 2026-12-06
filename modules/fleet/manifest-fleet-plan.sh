@@ -193,6 +193,7 @@ _fleet_plan_emit_submodules() {
 
     while IFS= read -r -d '' gitmodules; do
         parent_abs=$(dirname "$gitmodules")
+        _fleet_assert_direct_member "$root_dir" "$parent_abs" 2>/dev/null || continue
         parent_rel="${parent_abs#"$root_dir"/}"
         [[ "$parent_rel" == "$parent_abs" ]] && parent_rel="."
 
@@ -207,6 +208,7 @@ _fleet_plan_emit_submodules() {
 
             local source_path="$path"
             [[ "$parent_rel" != "." ]] && source_path="$parent_rel/$path"
+            _fleet_assert_direct_member "$root_dir" "$root_dir/$source_path" 2>/dev/null || continue
             local already_emitted=false
             local emitted_path
             for emitted_path in "${_emitted_ref[@]}"; do
@@ -242,7 +244,7 @@ generate_fleet_plan_yaml() {
         return 1
     fi
 
-    root_dir=$(cd "$root_dir" && pwd)
+    root_dir=$(cd "$root_dir" && pwd -P)
 
     # `auto` is adaptive (§7.3): deepen to the shallowest level with repos rather
     # than always scanning to the cap. The --safety-cap flag still bounds the

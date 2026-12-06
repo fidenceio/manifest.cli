@@ -20,6 +20,61 @@ readonly MANIFEST_CLI_DISCOVERY_MODULE_NAME="manifest-discovery"
 readonly MANIFEST_CLI_DISCOVERY_DEFAULT_MAX_DEPTH=5
 readonly MANIFEST_CLI_DISCOVERY_MAX_DEPTH_CAP=10
 
+# A legacy member override can share the fleet config filename. Identify a
+# definition by its fleet map so that overrides do not start a new workspace.
+# A file with no content (empty, blank lines or comments) and a bare `fleet:`
+# key are roots: earlier releases made any file of this name a root, and an
+# override always holds a key of its own. Return 2 on ambiguity: callers must
+# not walk past a broken definition.
+manifest_fleet_root_kind() {
+    local config="$1/${MANIFEST_CLI_FLEET_CONFIG_FILENAME:-manifest.fleet.config.yaml}"
+    [[ -f "$config" ]] || return 1
+    local shape reason
+    if shape=$(yq e -r '[tag, has("fleet"), (.fleet | tag)] | @tsv' "$config" 2>/dev/null); then
+        case "$shape" in
+            $'!!map\ttrue\t!!map' | $'!!map\ttrue\t!!null' | $'!!null\tfalse\t!!null') return 0 ;;
+            $'!!map\tfalse\t!!null') return 1 ;;
+            *$'\n'*) reason="The file holds more than one YAML document." ;;
+            $'!!map\ttrue\t!!seq') reason="Its fleet key is a list; it must be a map." ;;
+            $'!!map\ttrue\t'*) reason="Its fleet key is a single value; it must be a map." ;;
+            *) reason="The file is not a map of keys." ;;
+        esac
+    elif reason="$(yq e '.' "$config" 2>&1 >/dev/null)"; then
+        reason="The file is not a map of keys."
+    else
+        reason="YAML error: ${reason%%$'\n'*}"
+    fi
+    {
+        printf 'Cannot read fleet definition: %s\n' "$config"
+        printf '  %s\n' "$reason"
+        printf '  Manifest reads this file to find the fleet for every repository below its folder, so it stops here.\n'
+        printf '  Fix: give it a top-level map, for example "fleet: {name: <name>}", or delete it if this folder is not a fleet root.\n'
+    } >&2
+    return 2
+}
+
+manifest_fleet_root_walk() {
+    local dir remaining="${2:-}" stop_before="${3:-}" kind
+    dir="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    if [[ -n "$remaining" && ! "$remaining" =~ ^[0-9]{1,6}$ ]]; then
+        return 1
+    fi
+    while [[ -z "$remaining" ]] || (( 10#$remaining > 0 )); do
+        [[ "$dir" != "$stop_before" ]] || break
+        kind=0
+        manifest_fleet_root_kind "$dir" || kind=$?
+        case "$kind" in
+            0) printf '%s\n' "$dir"; return 0 ;;
+            2) return 2 ;;
+        esac
+        [[ "$dir" != / ]] || break
+        dir="${dir%/*}"
+        dir="${dir:-/}"
+        if [[ -n "$remaining" ]]; then remaining=$((10#$remaining - 1)); fi
+    done
+    return 1
+}
+
 readonly MANIFEST_CLI_DISCOVERY_IGNORE_DEPS=(
     "node_modules"
     "vendor"
@@ -238,6 +293,14 @@ _manifest_discovery_walk_recursive() {
         return 0
     fi
 
+    if [[ "$profile" == fleet ]] && (( current_depth > 0 )); then
+        local fleet_kind=0
+        manifest_fleet_root_kind "$current_dir" || fleet_kind=$?
+        # A group root, real or unreadable, is a discovery boundary.
+        # Do not emit its manager as a candidate repo or enumerate its members.
+        [[ "$fleet_kind" -eq 1 ]] || return 0
+    fi
+
     if (( current_depth >= min_depth )); then
         local rel_path
         if [[ "$current_dir" == "$root_dir" ]]; then
@@ -351,3 +414,4 @@ export -f manifest_discovery_is_git_submodule
 export -f manifest_discovery_walk_directories
 export -f manifest_discovery_find_git_repos
 export -f manifest_discovery_find_files
+export -f manifest_fleet_root_kind manifest_fleet_root_walk

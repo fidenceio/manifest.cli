@@ -2910,7 +2910,8 @@ _manifest_init_fleet_dry_run_phase2() {
     local stale="$7"
 
     local selected
-    selected=$(parse_start_tsv "$start_file")
+    selected=$(parse_start_tsv "$start_file") || return 1
+    _fleet_assert_direct_init_selections "$(cd "$root_dir" && pwd -P)" "$selected" || return 1
 
     local selected_count=0 existing_count=0 missing_count=0 needs_git_count=0
     local scaffold_count=0 already_complete_count=0
@@ -3116,7 +3117,14 @@ manifest_init_fleet() {
         esac
     done
 
-    local root_dir="$(pwd)"
+    local root_dir="$(pwd -P)"
+    local enclosing_fleet root_status=0
+    enclosing_fleet="$(manifest_fleet_root_walk "$root_dir")" || root_status=$?
+    [[ "$root_status" -ne 2 ]] || return 1
+    if [[ -n "$enclosing_fleet" && "$enclosing_fleet" != "$root_dir" ]]; then
+        log_error "'$root_dir' is already inside fleet '$enclosing_fleet'. Run fleet init from that root."
+        return 1
+    fi
     if [[ -n "$create_repo_visibility" ]]; then
         _manifest_github_repo_target "$root_dir/manifest-owner-probe" >/dev/null || return 1
     fi

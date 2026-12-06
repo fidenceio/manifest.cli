@@ -256,9 +256,7 @@ readonly MANIFEST_CLI_FLEET_DEFAULT_DISCOVERY_DEPTH=5
 readonly MANIFEST_CLI_FLEET_MIN_DISCOVERY_DEPTH=1
 
 # Single source of truth for the DOWNWARD discovery-depth ceiling (§7.3): every
-# --depth value (explicit or resolved from `auto`) is clamped to this. Distinct
-# from MANIFEST_CLI_FLEET_DEFAULT_MAX_SEARCH_DEPTH in fleet-config.sh, which
-# bounds the UPWARD walk for the fleet config file — a different axis.
+# --depth value (explicit or resolved from `auto`) is clamped to this.
 readonly MANIFEST_CLI_FLEET_MAX_DISCOVERY_DEPTH=10
 
 # Whether to include submodules in discovery

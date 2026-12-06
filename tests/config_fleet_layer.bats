@@ -255,3 +255,20 @@ setup_fleet() {
     [ "$status" -ne 0 ]
     grep -q "Unknown layer: bogus" <<<"$output"
 }
+
+# TRACKER §93a. A fleet definition the walk cannot classify, between a member
+# and its fleet, stops configuration loading: guessing past it would inherit
+# the wrong fleet's settings.
+@test "an unreadable fleet definition between a member and its fleet stops configuration loading (§93a)" {
+    setup_fleet
+    printf 'fleet: [\n' > "$SCRATCH/services/manifest.fleet.config.yaml"
+    run load_configuration "$MEMBER"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'Cannot read fleet definition'* ]]
+    [[ "$output" != *'Inheriting fleet'* ]]
+
+    rm "$SCRATCH/services/manifest.fleet.config.yaml"
+    run load_configuration "$MEMBER"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Inheriting fleet'* ]]
+}
