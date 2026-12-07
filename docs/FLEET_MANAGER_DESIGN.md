@@ -50,17 +50,94 @@ A manager repository contains:
 | The release snapshot | Which commit and tag of each member a release recorded. |
 
 **Name.** A manager repository's name comes from the fleet identity, not from a
-folder: `<github.owner>/<fleet.name>.fleet`, for example `fidenceio/fidence.fleet` for a
-fleet named `fidence` and `fidenceio/payments.fleet` for a group named `payments`. The
-identity is the one tracker §94 uses for the releasing owner, produced by one function.
-The manager records its own identity, and `ship fleet` and `ship fleet manager` refuse
-to push when `origin` is a different repository, so a roster and its policy cannot be
-pushed to the wrong place.
+folder: `<github.owner>/<fleet.name>._fleet`. The identity is the one tracker §94 uses
+for the releasing owner, produced by one function. The manager records its own
+identity, and `ship fleet` and `ship fleet manager` refuse to push when `origin` is a
+different repository, so a roster and its policy cannot be pushed to the wrong place.
+[Names](#names) gives the rule for every repository Manifest creates for a fleet.
 
 **Creating one.** `manifest init fleet` creates a manager repository in a new folder of
-the workspace. With `--create-repo-private` or `--create-repo-public` it also creates
-the GitHub repository under that name, as it already does for members. Creating a
-repository stays explicit: neither flag, no repository.
+the workspace, and beside it the fleet's [shared assets repository](#the-shared-assets-repository).
+With `--create-repo-private` or `--create-repo-public` it also creates the GitHub
+repositories under those names, as it already does for members. Creating a repository
+on GitHub stays explicit: neither flag, no repository.
+
+## Names
+
+Manifest names the repositories it creates for a fleet. The names mark the ones that
+serve the fleet, and say where a group sits:
+
+| Repository | Name | Example |
+| --- | --- | --- |
+| A fleet's manager | `<fleet.name>._fleet` | `fidenceio/fidence._fleet` |
+| A group's manager | `<fleet.name>.<group>._fleet` | `fidenceio/fidence.payments._fleet` |
+| The fleet's shared assets | `<fleet.name>._assets` | `fidenceio/fidence._assets` |
+
+`<fleet.name>` is normally the organisation's slug (tracker §106). The leading
+underscore marks a repository that serves the fleet rather than being one of its
+products. A group's own `fleet.name` is its dotted name, `fidence.payments`, so every
+manager is `<github.owner>/<fleet.name>._fleet` and the identity function needs no
+parent. Sorted by byte, as `ls` does in the C locale, a group's manager lands beside
+its repositories when they follow the same pattern: `fidence._assets`,
+`fidence._fleet`, `fidence.payments._fleet`, `fidence.payments.api`, `fidence.web`.
+
+**Roles come from records, never from names.** Manifest knows a manager by its
+`manifest.fleet.config.yaml`, a group by the roster's `KIND`, and a repository's
+manager by its `.manifest-cli/manager.yaml`. It never infers a role from an underscore,
+a prefix or a suffix. The names are checked against the records, as below, and
+nothing else reads them. The group prefix tells a reader where the group sits; only
+the fleet's roster records that the group belongs to it.
+
+**Enforced.**
+
+- `init fleet` names the manager `<fleet.name>._fleet` and the assets repository
+  `<fleet.name>._assets`, and has no option to name them otherwise.
+- A group created from a fleet's workspace is named `<fleet.name>.<group>`. Registering
+  an existing group whose `fleet.name` does not start with `<fleet.name>.` is allowed,
+  for a group adopted from elsewhere or moved between fleets, and its preview says so.
+- `fleet.name` may not start with `_` or `.`, and no dot-separated part of it may start
+  with `_`. The underscore parts belong to Manifest, so no fleet or group can be named
+  into `_fleet` or `_assets`.
+- The roster writer checks each row's repository name against its `KIND`: a `group`
+  row's repository name ends in `._fleet`, and a `repo` row's does not. A row that
+  breaks either rule is refused, naming the row.
+- `ship fleet` and `ship fleet manager` refuse to push a manager whose `origin` is not
+  `<github.owner>/<fleet.name>._fleet` (above).
+
+**Names derived from these.** Manifest's member variables fold `.` and `-` to `_`, so
+`fidence._assets` is `MANIFEST_CLI_FLEET_SERVICE_FIDENCE__ASSETS_*`; two names that
+fold to one key are refused, as for any member. Other tools are stricter than GitHub:
+a Docker image name allows one separator between letters, so `fidence._assets` is not
+a valid image name. A project that derives image or package names from repository
+names converts them first. Manifest derives none.
+
+## The shared assets repository
+
+`init fleet` creates `<fleet.name>._assets` fully initialized, as `init repo` would,
+and lists it in the roster as an ordinary `repo` row with release included. It holds
+the fonts, images, graphics and icons that the fleet's marketing, frontend and app
+repositories share:
+
+| Path | Purpose |
+| --- | --- |
+| `fonts/`, `images/`, `graphics/`, `icons/` | The assets, one folder per kind, each with a `README.md` saying what goes in it. |
+| `README.md` | How repositories use the assets, and the font licence rule. |
+| `VERSION`, `CHANGELOG.md`, `.manifest-cli/manager.yaml` and the other files `init repo` writes | A member like any other: it is versioned, tagged and released on its own schedule. |
+
+**Repositories use a released version, never a sibling path.** A path such as
+`../fidence._assets/icons/logo.svg` works only where the checkouts sit side by side; a
+CI job that checks out one repository has no sibling. The README says to depend on a
+tag, through the repository's own package manager, a Git submodule, or a release
+download, and pin it.
+
+**Fonts.** Many font licences forbid redistribution. The README says to add a font
+only with a licence that allows it, and to keep that licence file beside it.
+
+**What Manifest does not do.** It creates the repository and lists it. It does not copy,
+sync or render assets into other repositories: delivery stays with each repository's
+own build. If a folder named `<fleet.name>._assets` already exists in the workspace,
+`init fleet` lists that repository and writes nothing into it. Groups get no assets
+repository of their own; their repositories use the fleet's.
 
 ## The `.manifest-cli/` folder in each repository
 
@@ -73,7 +150,7 @@ files are what that commit has to contain.
 `.manifest-cli/manager.yaml` names the repository's manager:
 
 ```yaml
-manager: fidenceio/fidence.fleet
+manager: fidenceio/fidence._fleet
 ```
 
 That one line is both the pointer to the policy the repository inherits and the
@@ -191,7 +268,9 @@ group, and a group with no repositories is refused. Only the fleet's roster reco
 which groups belong to the fleet and whether each takes part in fleet releases; a
 group's manager does not name the fleet.
 
-From the fleet's manager, register a group by URL or by its checkout in the workspace,
+A group created from the fleet's workspace is named `<fleet.name>.<group>`, so its
+manager is `<fleet.name>.<group>._fleet` (see [Names](#names)). From the fleet's
+manager, register a group by URL or by its checkout in the workspace,
 with `manifest add fleet <url|path> --group`. The preview shows the group's ID, its
 URL, the number of repositories it holds, and the initial release choice. `-y` records
 the group with release inclusion off. Repeating the registration for the same ID
@@ -222,8 +301,9 @@ The roster keeps `NAME`, `PATH` and `BRANCH`, and adds:
 ```tsv
 # Manifest fleet roster: 3
 # SELECT	NAME	PATH	URL	BRANCH	KIND	GROUP_ID	RELEASE
-member	payments	payments.fleet	git@github.com:fidenceio/payments.fleet.git	main	group	fidenceio/payments	exclude
-member	web	fidence.web	git@github.com:fidenceio/fidence.web.git	main	repo		include
+member	fidence._assets	fidence._assets	git@github.com:fidenceio/fidence._assets.git	main	repo		include
+member	fidence.payments	fidence.payments._fleet	git@github.com:fidenceio/fidence.payments._fleet.git	main	group	fidenceio/fidence.payments	exclude
+member	fidence.web	fidence.web	git@github.com:fidenceio/fidence.web.git	main	repo		include
 ```
 
 The line `# Manifest fleet roster: 3` identifies the format. Validate the header and row
@@ -355,16 +435,26 @@ The tests that guard these are
    identity function (§94), and the `.manifest-cli/manager.yaml` reader with its
    `git check-ignore` check. Test legacy flat parity, older clients reading a version 3
    roster, and an ignored `.manifest-cli/`.
-2. **Manager repositories for flat fleets.** `init fleet` creates one; `add fleet` takes
-   a URL or a workspace path; members inherit through `manager.yaml`; the push checks
-   `origin`; `--fetch-manager`. A manager ship takes the same member locks as a nested
+2. **Manager repositories for flat fleets.** `init fleet` creates one, named
+   `<fleet.name>._fleet`, and the fleet's `<fleet.name>._assets` repository; `add fleet`
+   takes a URL or a workspace path; members inherit through `manager.yaml`; the push
+   checks `origin`; `--fetch-manager`. The `fleet.name` rule and the roster writer's
+   name-against-`KIND` check land here. A manager ship takes the same member locks as a nested
    `ship fleet`, and its own lock is keyed on its Git common directory, not a path. Test a member with its manager absent (preview runs,
    apply refuses), a member naming another manager, and inheritance parity with a
-   nested fleet.
+   nested fleet. Test the names: `init fleet` creates both repositories under their
+   names and lists the assets repository as a `repo` row; an existing
+   `<fleet.name>._assets` folder is listed and not written to; a `fleet.name` with an
+   underscore part is refused; a `group` row whose repository does not end in `._fleet`
+   and a `repo` row whose repository does are refused; a push to an `origin` of another
+   name is refused. Each fails once against its check removed before its pass counts.
 3. **Groups and the shared resolver.** Group registration and status, and the ship
    preview for a fleet with several groups. Test exclusion, a group with no
    repositories, a group inside a group, overlapping writers, PR routing, and
    configuration and gate parity between a group shipped on its own and by the fleet.
+   Test that a group created from the fleet's workspace is named
+   `<fleet.name>.<group>._fleet`, and that registering a group without the fleet's
+   prefix succeeds and its preview says so.
 4. **Durable execution and snapshots.** The operation record, resume and close, and
    versioned snapshots with URLs and tags. Inject failures after repository commit,
    tag and push, and after group and fleet manager commits, including a crash before
