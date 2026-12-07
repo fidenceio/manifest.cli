@@ -1,5 +1,33 @@
 # Changelog
 
+## [67.0.0] - 2026-12-07
+
+**Release Type:** Major
+
+### Changes
+
+- Docs(tracker): file §136 (the green-run cache key names no operating system) and say what of §134's mutation harness survives
+- Fix(fleet): the not-carried report counts paths, and stops naming a file the root already tracks (§137)
+- Docs: say what the fleet root's not-carried count covers, and when a tracked file is listed again (§137)
+- Docs(tracker): retire §137 and file §138 (the root's own config layer, a fixed type list, two copies of the secret shapes, and a case-only rename)
+- Fix(uninstall)!: remove only a Manifest install, and refuse any other directory an install variable names (§3)
+- Fix(init): leave a comments-only .gitignore alone, in a repository and at a fleet root (§3(b))
+- Fix(init): never append a .gitignore rule that would ignore files the repository tracks (§1(b))
+- Fix(cleanup): sweep empty folders under the docs folder only, and never overwrite an archived report (§3(e), §3(f))
+- Fix(config)!: refuse a list setting that is not a comma string instead of narrowing it to its first line (§2(c))
+- Fix(version): version.sync keeps each file's permissions and no longer writes through a fixed temporary name (§3)
+- Fix(time): the cache cleanup removes only its own stale file (§3)
+- Fix(fleet)!: stop at a group root — one fleet-root walk, no roster row inside a group, and no fleet init inside a fleet (§93a, §93d)
+- Fix(fleet)!: lock every member before a fleet ship changes any, and share one repo lock across worktrees (§93e)
+- Docs: migration notes for the batch and for the group-root safeguards, the fleet managers and groups design, and commit sign-off
+- Docs(tracker): mark §93a, §93e, §3(b), (e), (f), §1(b) and the version.sync and time-cache asymmetries fixed, narrow §2(c) and §93d, file §139 and §141, rebuild §140 on the manager design, and file §3(vii)
+- Fix(fleet): a refused roster or unreadable fleet definition says the command stopped instead of advising to find a fleet, and the empty-member refusal names the commands it stops (§93d)
+- Docs: name the group-root release by its CHANGELOG entry instead of a version number, and say which fleet definition shapes are roots (§93d)
+- Docs(tracker): record the §93d message fixes and the plan fleet decision, container legs r5 and r6, the env.prefix org-slug conflict under §106, and three round-3D leads under §11
+- Fix(fleet)!: add fleet records a path typed through a symlink relative to the physical fleet root, and refuses a path outside it
+- Docs: name fleet managers <fleet>._fleet and groups <fleet>.<group>._fleet, add the <fleet>._assets repository to the design, and record the second ship attempt and round 3F leads in the tracker
+
+
 ## [66.1.0] - 2026-11-30
 
 **Release Type:** Minor
@@ -128,13 +156,3 @@
 - Fix(security): scan for private key material and refuse to sweep it into a commit (§2a)
 - Docs(tracker,migration): record §2(a)/(b), re-cut the resume order PRODUCT-first, decide the d6a8cfc increment
 - Docs(tracker): file the IDE-catalog lead under §11; make the resume baseline version-free; re-title §2 to its remainder and rank it below §4
-
-
-## [62.1.0] - 2026-11-05
-
-**Release Type:** Minor
-
-### Changes
-
-- Feat(cli)!: remove single-letter switches; only -y keeps a short form
-- Docs(reference): drop short spellings from COMMAND_REFERENCE usage lines
