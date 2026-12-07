@@ -207,6 +207,28 @@ teardown() {
     [ "$(cat manifest.fleet.config.yaml)" = "$before" ]
 }
 
+@test "fleet add records a path typed through a symlink relative to the root, and refuses one outside it" {
+    ln -s "$FLEET_DIR" "$SCRATCH/link"
+    mkdir -p "$SCRATCH/elsewhere"
+    cd "$SCRATCH/link"
+    local physical arg
+    physical="$(cd "$FLEET_DIR" && pwd -P)"
+    # The root resolves to its physical path; the argument may be either form.
+    for arg in "$SCRATCH/link/web" "$physical/web" ./web; do
+        run fleet_add "$arg"
+        [ "$status" -eq 0 ] || { echo "arg $arg: $output" >&2; return 1; }
+        [[ "$output" == *'path: "./web"'* ]] || { echo "arg $arg: $output" >&2; return 1; }
+    done
+
+    # Outside the root, by absolute path, by '..', or as the root itself.
+    for arg in "$SCRATCH/elsewhere" ../elsewhere . .. ./web/.. "$SCRATCH/link/.."; do
+        run fleet_add "$arg" --name x
+        [ "$status" -ne 0 ] || { echo "arg $arg: $output" >&2; return 1; }
+        [[ "$output" == *'is not inside the fleet root'* ]] || { echo "arg $arg: $output" >&2; return 1; }
+        [[ "$output" != *'Would add under services'* ]]
+    done
+}
+
 @test "reconcile rejects a stale group source and a new destination inside a group" {
     cd "$FLEET_DIR"
     local source target action

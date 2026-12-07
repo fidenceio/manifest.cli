@@ -55,8 +55,12 @@ teardown() {
 
     load_fleet_config "$SCRATCH/work" >/dev/null 2>&1
 
-    [ "$(get_fleet_service_path my-service)" = "$SCRATCH/work/my-service" ]
-    [ "$(get_fleet_service_path other-service)" = "$SCRATCH/work/other-service" ]
+    # The fleet root is resolved to its physical path (pwd -P), so on macOS a
+    # scratch dir under /var/folders comes back under /private/var/folders.
+    local work
+    work="$(cd "$SCRATCH/work" && pwd -P)"
+    [ "$(get_fleet_service_path my-service)" = "$work/my-service" ]
+    [ "$(get_fleet_service_path other-service)" = "$work/other-service" ]
 }
 
 @test "the same member listed twice is not reported as a name collision" {

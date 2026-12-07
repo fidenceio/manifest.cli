@@ -5728,14 +5728,37 @@ fleet_add() {
         echo "Type: Local path"
         echo "Path: $path_or_url"
 
-        local add_root add_path="$path_or_url"
+        local add_root add_path="$path_or_url" add_probe add_rest=""
         add_root="$(cd "$MANIFEST_CLI_FLEET_ROOT" && pwd -P)" || return 1
         [[ "$add_path" == /* ]] || add_path="$add_root/${add_path#./}"
+        # The fleet root is physical (pwd -P). Resolve the folders above the
+        # member the same way, through the closest one that exists, so a path
+        # typed through a symlink still yields a path relative to the root
+        # below. The member's own name is kept as typed.
+        add_probe="${add_path%/}"
+        add_rest="/${add_probe##*/}"
+        add_probe="${add_probe%/*}"
+        add_probe="${add_probe:-/}"
+        # A last component of . or .. names a folder, not a member: resolve it.
+        case "$add_rest" in /.|/..) add_probe="${add_path%/}"; add_rest="" ;; esac
+        while [[ ! -d "$add_probe" && "$add_probe" == */* ]]; do
+            add_rest="/${add_probe##*/}$add_rest"
+            add_probe="${add_probe%/*}"
+            add_probe="${add_probe:-/}"
+        done
+        if [[ -d "$add_probe" ]]; then
+            add_path="$(cd "$add_probe" && pwd -P)" || return 1
+            add_path="${add_path%/}$add_rest"
+        fi
+        if [[ "$add_path" != "$add_root"/* ]]; then
+            log_error "'$path_or_url' is not inside the fleet root '$add_root'. A member's path must be inside it."
+            return 1
+        fi
         _fleet_assert_direct_member "$add_root" "$add_path" || return 1
 
         # Auto-detect name
         if [[ -z "$service_name" ]]; then
-            service_name=$(_extract_service_name "$path_or_url" "$MANIFEST_CLI_FLEET_ROOT")
+            service_name=$(_extract_service_name "$add_path" "$add_root")
         fi
     fi
 
@@ -5762,8 +5785,7 @@ fleet_add() {
         yaml_content+="    url: \"${path_or_url//\"/\\\"}\""$'\n'
         yaml_content+="    path: \"./$safe_name\""$'\n'
     else
-        local rel_path="${path_or_url#"$MANIFEST_CLI_FLEET_ROOT"/}"
-        rel_path="${rel_path#./}"
+        local rel_path="${add_path#"$add_root"/}"
         yaml_content+="    path: \"./${rel_path//\"/\\\"}\""$'\n'
     fi
 

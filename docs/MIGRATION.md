@@ -37,11 +37,26 @@ can make a command that used to succeed exit non-zero.
   stop: they leave that folder out, as they leave out a group's.
   The search upward for a fleet root used by fleet commands stopped after ten folders.
   It now goes to `/`, as configuration loading always did.
+  A fleet root is now always its physical path, with symlinks resolved, including one
+  set in `MANIFEST_CLI_FLEET_ROOT`. A fleet reached through a symlink reports its
+  root and member paths by their real location: on macOS a fleet under
+  `/var/folders/...` reports `/private/var/folders/...`, and one under a symlinked
+  `~/code` reports the folder it points to. `manifest add fleet <path>` records the
+  path relative to the fleet root whether or not you type it through a symlink above
+  the root. It refuses a path whose real location is outside the fleet root with
+  `'<path>' is not inside the fleet root '<root>'.` That includes `../<folder>`, the
+  root itself, and a path through a folder inside the root that links outside it.
+  `manifest add fleet` used to record a relative path such as `./../<folder>`, and
+  wrote an absolute path outside the root as an entry no command could use.
 - *Who is affected.* A fleet whose root file has content but no `fleet:` key, and
   anyone with an unclassifiable file of that name in a repository they release or in
-  any folder above it.
+  any folder above it. Scripts that compare a fleet path from Manifest with a path
+  that goes through a symlink. Anyone who adds a member outside the fleet root with
+  `manifest add fleet`; members already listed are read as before.
 - *What to do.* Give the root file a `fleet:` map, for example
-  `fleet: {name: <name>}`. Fix or delete a stray file.
+  `fleet: {name: <name>}`. Fix or delete a stray file. Resolve both sides with
+  `pwd -P` before comparing paths. Keep a new member's checkout inside the fleet root,
+  or release it on its own.
 
 **A fleet's roster cannot list a repository that belongs to another fleet inside it.**
 
