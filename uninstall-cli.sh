@@ -30,6 +30,13 @@ print_error()   { echo -e "${RED}[ERROR]${NC} $1"; }
 print_header()  { echo -e "${BOLD}${CYAN}$1${NC}"; }
 
 APPLY=0
+# --purge: remove the user's state and configuration too. Without it the
+# runtime goes and ~/.manifest-cli keeps the global configuration, audit log,
+# trust records and rate-limit state (FLEET_MANAGER_DESIGN.md, rule 1).
+PURGE=false
+# Paths the state plan refused (tracked by git, or git could not say). Like a
+# refused install directory, a refusal makes the run exit non-zero.
+REFUSED_STATE_PATHS=0
 
 # Count of directories apply_plan refused because they carry no evidence of
 # being a Manifest CLI install (see is_owned_install_dir). A refusal is not a
@@ -39,20 +46,28 @@ REFUSED_INSTALL_DIRS=0
 
 usage() {
     cat <<EOF
-Usage: ./uninstall-cli.sh [--dry-run | -y | --yes] [-h | --help]
+Usage: ./uninstall-cli.sh [--dry-run | -y | --yes] [--purge] [-h | --help]
 
-Completely removes Manifest CLI from the system. Works for Homebrew
-installs, install-cli.sh installs, manual copies, and partial or broken
-installs. Self-contained: does not require a working \`manifest\` binary.
+Removes Manifest CLI from the system. Works for Homebrew installs,
+install-cli.sh installs, manual copies, and partial or broken installs.
+Self-contained: does not require a working \`manifest\` binary.
+
+Your configuration and state are kept: the global configuration, audit log,
+trust records and rate-limit state in ~/.manifest-cli, and the config files
+below. --purge removes them too. A path git reports as tracked is never removed.
 
 Options:
-  --dry-run     Preview what would be removed (default).
-  -y, --yes     Apply the removal.
+  --dry-run     Preview what would be removed and kept (default).
+  -y, --yes     Apply the plan.
+  --purge       Remove your configuration and state as well.
   -h, --help    Show this help.
 
 Artifacts considered:
   - Homebrew package fidenceio/tap/manifest and the fidenceio/tap tap
-  - Install dirs: ~/.manifest-cli, /usr/local/share/manifest-cli, plus any
+  - ~/.manifest-cli: the runtime (runtime/, current, and the flat payload
+              of older installs) is removed; everything else is kept unless
+              --purge
+  - Install dirs: /usr/local/share/manifest-cli, plus any
               MANIFEST_CLI_INSTALL_DIR / MANIFEST_CLI_INSTALL_LOCATION
               override — an override is removed only if it actually contains
               a Manifest CLI payload; otherwise it is refused, named, and the
@@ -60,7 +75,8 @@ Artifacts considered:
   - Binaries: ~/.local/bin/manifest, /usr/local/bin/manifest,
               /opt/manifest-cli/bin/manifest, and any \`manifest\` on PATH
               that carries Manifest CLI markers
-  - Config: ~/.manifestrc, ~/.manifest-cli.conf, ~/.config/manifest-cli
+  - Config (kept unless --purge): ~/.manifestrc, ~/.manifest-cli.conf,
+              ~/.config/manifest-cli
   - Data: \$TMPDIR/manifest-cli, /tmp/manifest-cli, and any plugin-declared
           dirs from <plugin>.data-dirs files under ~/.manifest-cloud/cli-plugins/
   - Shell completions: manual (~/.local/share, ~/.zsh) and Homebrew bash/zsh targets
@@ -73,6 +89,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run)  APPLY=0 ;;
         -y|--yes)   APPLY=1 ;;
+        --purge)    PURGE=true ;;
         -h|--help)  usage; exit 0 ;;
         *)          print_error "Unknown option: $1"; echo ""; usage; exit 2 ;;
     esac
@@ -103,14 +120,9 @@ if [ -f "$_UNINSTALL_CLI_PATHS_MOD" ]; then
         "$(manifest_install_paths_legacy_install_dir)"
     )
     while IFS= read -r _p; do [ -n "$_p" ] && BINARY_CANDIDATES+=("$_p"); done < <(manifest_install_paths_binary_candidates)
-    while IFS= read -r _p; do
-        [ -n "$_p" ] || continue
-        # uninstall-cli.sh tracks the user global YAML separately under its
-        # config-file removal block; skip it from the generic CONFIG_PATHS list
-        # so the historical output ordering stays stable.
-        [ "$_p" = "$(manifest_install_paths_user_global_config)" ] && continue
-        CONFIG_PATHS+=("$_p")
-    done < <(manifest_install_paths_config_files)
+    # The configuration files are not listed here: they are the user's, and
+    # manifest_install_paths_uninstall_state_plan decides them with the state
+    # folder (kept unless --purge, never removed while git tracks them).
     while IFS= read -r _p; do [ -n "$_p" ] && DATA_DIRS+=("$_p"); done < <(manifest_install_paths_data_dirs)
     while IFS= read -r _p; do [ -n "$_p" ] && SHELL_PROFILES+=("$_p"); done < <(manifest_install_paths_shell_profiles)
     PROFILE_LINE_REGEX="$(manifest_install_paths_profile_line_regex)"
@@ -167,7 +179,39 @@ else
     PROFILE_LINE_REGEX='^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\.manifest-cli|export[[:space:]]+PATH=.*\.local/bin.*PATH|(\.|source)[[:space:]]+.*manifest)'
     BREW_FORMULA="fidenceio/tap/manifest"
     BREW_TAP="fidenceio/tap"
+    # Without the module there is no way to tell the runtime from the user's
+    # state, so the state folder is refused rather than guessed at, and the
+    # configuration files are kept unless --purge. No second copy of the plan
+    # is kept here; the module's is the only one.
+    manifest_install_paths_global_state_dir() { echo "$HOME/.manifest-cli"; }
+    manifest_install_paths_uninstall_state_plan() {
+        local purge="${1:-false}" c
+        [ -d "$HOME/.manifest-cli" ] && printf 'refuse\t%s\t%s\n' "$HOME/.manifest-cli" \
+            "modules/system/manifest-install-paths.sh is missing, so the runtime cannot be told from your state"
+        for c in "${CONFIG_PATHS[@]}"; do
+            [ -e "$c" ] || [ -L "$c" ] || continue
+            if [ "$purge" = "true" ]; then
+                printf 'remove\t%s\t%s\n' "$c" "configuration (--purge)"
+            else
+                printf 'keep\t%s\t%s\n' "$c" "configuration; removed only with --purge"
+            fi
+        done
+    }
+    manifest_install_paths_uninstall_state_apply() {
+        local action path reason problems=0
+        while IFS=$'\t' read -r action path reason; do
+            case "$action" in
+                keep)   echo "Kept $path ($reason)" ;;
+                refuse) echo "Refused $path: $reason; left untouched"; problems=$((problems + 1)) ;;
+                remove)
+                    if remove_path "$path" "no"; then echo "Removed $path"
+                    else echo "Could not remove $path"; problems=$((problems + 1)); fi ;;
+            esac
+        done < <(manifest_install_paths_uninstall_state_plan "${1:-false}")
+        return "$problems"
+    }
 fi
+STATE_DIR="$(manifest_install_paths_global_state_dir)"
 
 # =============================================================================
 # Detection
@@ -258,11 +302,35 @@ file_mode_of() {
     return 1
 }
 
+# True when $1 is the state folder. With the module loaded that is by physical
+# path, so a trailing slash or a link to it counts: an exact string compare
+# let `MANIFEST_CLI_INSTALL_DIR=~/.manifest-cli/` through to the recursive
+# remove below while the plan said "keep" (TRACKER §3, steward r1 F1). Without
+# the module INSTALL_DIRS is the two literals above, so the compare is exact.
+is_state_dir() {
+    if declare -F manifest_install_paths_is_state_root >/dev/null 2>&1; then
+        manifest_install_paths_is_state_root "$1"
+        return $?
+    fi
+    [ "$1" = "$STATE_DIR" ]
+}
+
+# The state folder is not an install directory here: it is taken entry by
+# entry through the state plan, never removed whole.
 found_install_dirs() {
     local d
     for d in "${INSTALL_DIRS[@]}"; do
+        is_state_dir "$d" && continue
         [ -d "$d" ] && echo "$d"
     done
+}
+
+# The state plan's lines for one action ("remove", "keep" or "refuse").
+state_plan_lines() {
+    local want="$1" action path reason
+    while IFS=$'\t' read -r action path reason; do
+        [ "$action" = "$want" ] && printf '%s\t%s\n' "$path" "$reason"
+    done < <(manifest_install_paths_uninstall_state_plan "$PURGE")
 }
 
 found_binaries() {
@@ -277,13 +345,6 @@ found_binaries() {
         [ "$seen" = 0 ] && out+=("$cur")
     fi
     printf '%s\n' "${out[@]}"
-}
-
-found_configs() {
-    local c
-    for c in "${CONFIG_PATHS[@]}"; do
-        [ -e "$c" ] && echo "$c"
-    done
 }
 
 found_data_dirs() {
@@ -373,8 +434,19 @@ print_plan() {
         fi
         found=1
     done < <(found_install_dirs)
+    # The state folder and the configuration files: every path named, kept or
+    # removed (FLEET_MANAGER_DESIGN.md rule 1), from the plan the apply uses.
+    local action path reason
+    while IFS=$'\t' read -r action path reason; do
+        [ -n "$path" ] || continue
+        case "$action" in
+            remove) echo "  remove:            $path ($reason)" ;;
+            keep)   echo "  keep:              $path ($reason)" ;;
+            refuse) echo "  REFUSE:            $path ($reason)" ;;
+        esac
+        found=1
+    done < <(manifest_install_paths_uninstall_state_plan "$PURGE")
     while IFS= read -r f; do [ -n "$f" ] && { echo "  remove binary:     $f"; found=1; }; done < <(found_binaries)
-    while IFS= read -r f; do [ -n "$f" ] && { echo "  remove config:     $f"; found=1; }; done < <(found_configs)
     while IFS= read -r f; do [ -n "$f" ] && { echo "  remove data dir:   $f"; found=1; }; done < <(found_data_dirs)
     while IFS= read -r f; do [ -n "$f" ] && { echo "  remove completion: $f"; found=1; }; done < <(brew_completion_targets)
     while IFS= read -r f; do [ -n "$f" ] && { echo "  clean profile:     $f"; found=1; }; done < <(found_profile_files)
@@ -456,14 +528,13 @@ apply_plan() {
         fi
     done < <(found_binaries)
 
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        if remove_path "$f" "no"; then
-            print_success "Removed $f"
-        else
-            print_warning "Could not remove $f"; errors=$((errors + 1))
-        fi
-    done < <(found_configs)
+    # The runtime in the state folder, the user's state and the configuration
+    # files, through the one shared apply. Its count is refusals plus failed
+    # removals; a refusal alone is enough to exit non-zero.
+    local state_problems=0
+    manifest_install_paths_uninstall_state_apply "$PURGE" || state_problems=$?
+    errors=$((errors + state_problems))
+    REFUSED_STATE_PATHS="$(state_plan_lines refuse | wc -l | tr -d ' ')"
 
     while IFS= read -r f; do
         [ -n "$f" ] || continue
@@ -558,7 +629,10 @@ verify_clean() {
     fi
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_install_dirs)
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_binaries)
-    while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_configs)
+    # Kept and refused paths are meant to remain; only a path the plan still
+    # says to remove is left over.
+    local reason
+    while IFS=$'\t' read -r f reason; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(state_plan_lines remove)
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_data_dirs)
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(brew_completion_targets)
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Profile entries remain in: $f"; remaining=$((remaining + 1)); }; done < <(found_profile_files)
@@ -590,7 +664,11 @@ main() {
     if [ "$APPLY" = "0" ]; then
         echo ""
         echo "No changes written. Re-run with -y to apply this plan:"
-        echo "  ./uninstall-cli.sh -y"
+        if [ "$PURGE" = "true" ]; then
+            echo "  ./uninstall-cli.sh --purge -y"
+        else
+            echo "  ./uninstall-cli.sh -y"
+        fi
         exit 0
     fi
 
@@ -604,9 +682,15 @@ main() {
     if [ "$REFUSED_INSTALL_DIRS" -gt 0 ]; then
         print_error "$REFUSED_INSTALL_DIRS directory(ies) refused — see above. Nothing was removed for them."
     fi
+    if [ "$REFUSED_STATE_PATHS" -gt 0 ]; then
+        print_error "$REFUSED_STATE_PATHS path(s) refused — see above. They were left in place."
+    fi
 
-    if verify_clean && [ "$REFUSED_INSTALL_DIRS" -eq 0 ]; then
+    if verify_clean && [ "$REFUSED_INSTALL_DIRS" -eq 0 ] && [ "$REFUSED_STATE_PATHS" -eq 0 ]; then
         echo ""
+        if [ "$PURGE" != "true" ] && [ -d "$STATE_DIR" ]; then
+            print_status "📌 Your configuration and state were kept in $STATE_DIR (listed above); --purge removes them."
+        fi
         print_status "💡 Restart your terminal (or 'source ~/.zshrc' / equivalent) for shell-profile changes to take effect."
         exit 0
     else

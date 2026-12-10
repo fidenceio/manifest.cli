@@ -102,7 +102,7 @@ complete -c manifest -n '__manifest_token_count 2; and __manifest_path recipe' -
 # argument-ignoring stub in this repo, so it gets no subcommand list.
 complete -c manifest -n '__manifest_token_count 2; and __manifest_path cloud'  -a 'config status generate'
 complete -c manifest -n '__manifest_token_count 2; and __manifest_path pr'     -a 'create status checks ready merge update queue policy fleet help'
-complete -c manifest -n '__manifest_token_count 2; and __manifest_path uninstall' -a '-y --yes --dry-run --force --help'
+complete -c manifest -n '__manifest_token_count 2; and __manifest_path uninstall' -a '-y --yes --dry-run --force --purge --help'
 complete -c manifest -n '__manifest_token_count 2; and __manifest_path reinstall' -a '-y --yes --dry-run --help'
 
 # --- third-token arguments (token 3) -----------------------------------------

@@ -34,7 +34,7 @@ create_fake_install_artifacts() {
 
     [ "$status" -eq 0 ]
     grep -q "Preview - no changes written: manifest uninstall" <<<"$output"
-    grep -q "Would remove installation directory: $HOME/.manifest-cli" <<<"$output"
+    grep -qF "Would keep: $HOME/.manifest-cli/manifest.config.global.yaml" <<<"$output"
     grep -q "Would remove CLI binary: $HOME/.local/bin/manifest" <<<"$output"
     grep -q "Would remove Manifest entries from shell profile: $HOME/.zshrc" <<<"$output"
     grep -q "manifest uninstall -y" <<<"$output"
@@ -63,7 +63,7 @@ create_fake_install_artifacts() {
     [ "$status" -eq 0 ]
     grep -q "Preview - no changes written: manifest reinstall" <<<"$output"
     grep -q "Would run uninstall cleanup phase" <<<"$output"
-    grep -q "Would remove installation directory: $HOME/.manifest-cli" <<<"$output"
+    grep -qF "Would keep: $HOME/.manifest-cli/manifest.config.global.yaml" <<<"$output"
     grep -q "Would reinstall" <<<"$output"
     grep -q "manifest reinstall -y" <<<"$output"
     [ -d "$HOME/.manifest-cli" ]
@@ -78,7 +78,8 @@ create_fake_install_artifacts() {
     [ "$status" -eq 0 ]
     grep -q "Applying because -y/--yes was provided." <<<"$output"
     grep -q "Manifest CLI uninstalled successfully" <<<"$output"
-    [ ! -d "$HOME/.manifest-cli" ]
+    # The runtime goes; the global configuration is the user's and stays (TRACKER §3 (vii)).
+    [ -f "$HOME/.manifest-cli/manifest.config.global.yaml" ]
     [ ! -f "$HOME/.local/bin/manifest" ]
     [ -f "$HOME/.zshrc" ]
     refute grep -q "MANIFEST_CLI_TEST" "$HOME/.zshrc"

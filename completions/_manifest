@@ -119,7 +119,7 @@ _manifest() {
                     _values 'pr subcommand' "${pr_subs[@]}"
                     ;;
                 uninstall)
-                    _values 'option' -y --yes --dry-run --force --help
+                    _values 'option' -y --yes --dry-run --force --purge --help
                     ;;
                 reinstall)
                     _values 'option' -y --yes --dry-run --help

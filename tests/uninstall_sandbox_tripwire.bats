@@ -268,8 +268,11 @@ EOF
     source "$TEST_REPO_ROOT/install-cli.sh"
     local decoy_dir="/tmp/manifest-tripwire-installcli-state.$$"
     rm -rf "$decoy_dir" 2>/dev/null || true
-    mkdir -p "$decoy_dir/fake-state"
+    mkdir -p "$decoy_dir/fake-state/runtime/v1"
     echo "important" > "$decoy_dir/fake-state/keep.txt"
+    # A runtime entry, which the cleanup does try to remove: user state alone is
+    # kept by the plan, so without this the guard would never be reached.
+    echo "runtime" > "$decoy_dir/fake-state/runtime/v1/marker"
     manifest_install_paths_user_binary() { echo "$decoy_dir/__no_bin__"; }
     manifest_install_paths_global_state_dir() { echo "$decoy_dir/fake-state"; }
     manifest_install_paths_legacy_install_dir() { echo "$decoy_dir/__no_legacy__"; }
@@ -281,6 +284,8 @@ EOF
     run cleanup_homebrew_install
     [ -d "$decoy_dir/fake-state" ]
     [ "$(cat "$decoy_dir/fake-state/keep.txt")" = "important" ]
+    [ "$(cat "$decoy_dir/fake-state/runtime/v1/marker")" = "runtime" ]
+    grep -qF "sandbox guard" <<<"$output"
     rm -rf "$decoy_dir"
 }
 
@@ -436,7 +441,7 @@ EOF
     grep -qF "not a Manifest CLI install directory" <<<"$output"
 }
 
-@test "ownership: positive control - each payload layout, and the canonical state dir, IS removed" {
+@test "ownership: positive control - each payload layout IS removed" {
     # shellcheck disable=SC1090
     source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
     local current="$SCRATCH/custom-current" flat="$SCRATCH/custom-flat" state="$SCRATCH/custom-state"
@@ -449,14 +454,41 @@ EOF
     # What install-cli.sh writes under a custom MANIFEST_CLI_INSTALL_LOCATION:
     # the versioned runtime, with the `current` link made elsewhere.
     : > "$runtime/runtime/v1.2.3/modules/core/manifest-core.sh"
-    # The canonical state dir needs no payload: the installer itself writes it.
-    mkdir -p "$HOME/.manifest-cli"
     local dir
-    for dir in "$current" "$flat" "$state" "$runtime" "$HOME/.manifest-cli"; do
+    for dir in "$current" "$flat" "$state" "$runtime"; do
         run remove_installation_directory "$dir"
         [ "$status" -eq 0 ]
         [ ! -e "$dir" ]
     done
+}
+
+# The state root holds the user's state beside the runtime, so it is never
+# removed whole: uninstall takes it entry by entry. Until this was refused
+# here, any spelling the callers' exact string compare did not catch reached
+# `rm -rf` of the folder while the plan said "keep" (TRACKER §3, steward r1 F1).
+@test "ownership: the state root is refused whole under every spelling, payload or not" {
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
+    local state="$HOME/.manifest-cli"
+    mkdir -p "$state/current/modules/core"
+    : > "$state/current/modules/core/manifest-core.sh"
+    : > "$state/manifest.config.global.yaml"
+    ln -s "$state" "$SCRATCH/alias"
+    local spelling
+    for spelling in "$state" "$state/" "$state//" "$HOME/./.manifest-cli" "$SCRATCH/alias"; do
+        run remove_installation_directory "$spelling"
+        echo "$spelling -> $status: $output"
+        [ "$status" -ne 0 ]
+        [ "$status" -ne 3 ]
+        [ -f "$state/manifest.config.global.yaml" ]
+        grep -qF "never removes whole" <<<"$output"
+    done
+    # A directory that holds the state root is refused for the same reason,
+    # even with a payload of its own.
+    mkdir -p "$HOME/modules/core"
+    : > "$HOME/modules/core/manifest-core.sh"
+    run manifest_install_paths_is_owned_install_dir "$HOME"
+    [ "$status" -ne 0 ]
 }
 
 @test "ownership: the preview names an unowned directory as refused, never as 'Would remove'" {

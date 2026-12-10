@@ -340,20 +340,57 @@ manifest_install_paths_logs_dir() {
 manifest_install_paths_install_dirs() {
     # Dedupe so the artifact list shown by uninstall/preview never repeats a
     # path (e.g. when MANIFEST_CLI_INSTALL_LOCATION points at $HOME/.manifest-cli,
-    # the canonical install location).
-    local seen="" path
+    # the canonical install location). The comparison is by physical path, so
+    # `~/.manifest-cli/` or a link to it is the same directory as the state
+    # root and is not listed a second time.
+    local seen="" path physical
     for path in \
         "$HOME/.manifest-cli" \
         "/usr/local/share/manifest-cli" \
         "${MANIFEST_CLI_INSTALL_LOCATION:-}" \
         "${MANIFEST_CLI_INSTALL_DIR:-}"; do
         [ -n "$path" ] || continue
-        case ":${seen}:" in
-            *":${path}:"*) continue ;;
+        physical="$(manifest_install_paths_physical_dir "$path")"
+        case $'\n'"${seen}"$'\n' in
+            *$'\n'"${physical}"$'\n'*) continue ;;
         esac
-        seen="${seen:+${seen}:}${path}"
+        seen="${seen:+${seen}$'\n'}${physical}"
         echo "$path"
     done
+}
+
+# $1 as a physical path (links resolved, trailing slashes dropped) when it is
+# a directory; otherwise $1 with its trailing slashes dropped.
+manifest_install_paths_physical_dir() {
+    local dir="${1:-}" physical
+    if [ -n "$dir" ] && [ -d "$dir" ] && physical="$(cd -P -- "$dir" 2>/dev/null && pwd -P)"; then
+        printf '%s\n' "$physical"
+        return 0
+    fi
+    while [ "${#dir}" -gt 1 ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    printf '%s\n' "$dir"
+}
+
+# True when $1 is the state root under any spelling: a trailing slash, a
+# `..`, or a symbolic link to it. Uninstall takes the state root entry by
+# entry; a caller that skipped it by exact string compare let another
+# spelling reach `rm -rf` of the whole folder (TRACKER §3, steward r1 F1).
+manifest_install_paths_is_state_root() {
+    [ -n "${1:-}" ] || return 1
+    [ "$(manifest_install_paths_physical_dir "$1")" = \
+      "$(manifest_install_paths_physical_dir "$(manifest_install_paths_global_state_dir)")" ]
+}
+
+# True when $1 is the state root or a directory that holds it.
+manifest_install_paths_holds_state_root() {
+    local dir state
+    [ -n "${1:-}" ] || return 1
+    dir="$(manifest_install_paths_physical_dir "$1")"
+    state="$(manifest_install_paths_physical_dir "$(manifest_install_paths_global_state_dir)")"
+    [ "$dir" = "$state" ] && return 0
+    [ "$dir" = "/" ] && return 0
+    case "$state" in "$dir"/*) return 0 ;; esac
+    return 1
 }
 
 # True when $1 is a directory Manifest may remove recursively: one of the two
@@ -391,10 +428,15 @@ manifest_install_paths_install_dirs() {
 # variable at their checkout would otherwise have it removed, `.git` and
 # uncommitted work included. No installer writes a `.git`: install-cli.sh
 # copies a named list of folders and the formula installs `Dir["*"]`, which
-# skips dot entries. Two limits, both known: the canonical locations are
-# matched before this test, so one of those with a `.git` in it is still owned;
-# and a work tree whose git directory is kept elsewhere has no `.git` entry to
-# see (TRACKER §3 lists it as open).
+# skips dot entries. The legacy location is held to the same test. The state
+# root, under any spelling, and any directory that holds it are never owned:
+# the state root is never removed whole, because the uninstall plan below
+# takes it entry by entry and keeps the user's state and a `.git`. Callers
+# skip it with manifest_install_paths_is_state_root; this refusal is what
+# stops a spelling they missed. A directory git reports as tracked is refused
+# too (rule 2 below). One limit is known: a work tree whose git directory is
+# kept elsewhere has no `.git` entry to see, and git run inside it cannot find
+# its repository either (TRACKER §3 (v)).
 #
 # This is the one copy of the evidence. modules/system/manifest-uninstall.sh
 # calls it always; uninstall-cli.sh calls it whenever this module is loaded,
@@ -402,14 +444,15 @@ manifest_install_paths_install_dirs() {
 manifest_install_paths_is_owned_install_dir() {
     local dir="${1:-}" candidate marker
     [ -n "$dir" ] && [ -d "$dir" ] || return 1
-    for candidate in \
-        "$(manifest_install_paths_global_state_dir)" \
-        "$(manifest_install_paths_legacy_install_dir)"; do
-        [ "$dir" = "$candidate" ] && return 0
-    done
+    manifest_install_paths_holds_state_root "$dir" && return 1
+    # Nothing a repository tracks is removed (FLEET_MANAGER_DESIGN.md, rule 2).
+    if manifest_install_paths_git_tracked_reason "$dir" >/dev/null; then
+        return 1
+    fi
     if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
         return 1
     fi
+    [ "$dir" = "$(manifest_install_paths_legacy_install_dir)" ] && return 0
     for marker in \
         "current/modules/core/manifest-core.sh" \
         "modules/core/manifest-core.sh" \
@@ -426,12 +469,266 @@ manifest_install_paths_is_owned_install_dir() {
 # message. The two refusals are different facts and a contributor reading "no
 # payload found" about a checkout that plainly has one cannot act on it.
 manifest_install_paths_install_dir_refusal_reason() {
-    local dir="${1:-}"
-    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+    local dir="${1:-}" tracked
+    if manifest_install_paths_holds_state_root "$dir"; then
+        printf '%s\n' "it is or holds $(manifest_install_paths_global_state_dir), which uninstall takes entry by entry and never removes whole"
+    elif [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
         printf '%s\n' "it holds a .git, so it is a source checkout and not an install"
+    elif tracked="$(manifest_install_paths_git_tracked_reason "$dir")"; then
+        printf '%s\n' "$tracked"
     else
         printf '%s\n' "no Manifest payload found, and it is not a canonical install location"
     fi
+}
+
+# --- Uninstall: the runtime goes, the user's state stays -------------------
+#
+# ~/.manifest-cli holds the install (runtime/, current) and the user's state
+# (the global configuration, audit/, logs/, trust records, gh-rate/). Until
+# this was split both uninstall paths removed the whole folder (TRACKER §3,
+# uninstall remainders (v) and (vii)). FLEET_MANAGER_DESIGN.md, "Install,
+# upgrade, uninstall and doctor":
+#   rule 1  uninstall removes the runtime and keeps the user's state unless
+#           --purge is given; the preview names every path kept and removed;
+#           both uninstall paths call one function.
+#   rule 2  nothing a repository tracks is removed, which covers a repository
+#           rooted at the home folder.
+# Both modules/system/manifest-uninstall.sh and uninstall-cli.sh read
+# manifest_install_paths_uninstall_state_plan for their preview and call
+# manifest_install_paths_uninstall_state_apply to act on it.
+
+# The entries of the state root that belong to the install, one per line:
+# the §5.7 runtime and its link (and the link's staging name), and the
+# pre-§5.7 flat payload — the same list install-cli.sh's
+# cleanup_legacy_installation removes. Everything else in the state root is
+# the user's. `ide` is installer output too: install_ide_command_catalog
+# rewrites it on every install, and left behind it goes on telling assistants
+# that Manifest is installed.
+manifest_install_paths_runtime_entries() {
+    printf '%s\n' runtime current current.new modules docs examples completions VERSION ide
+}
+
+# git, asked about the repository a path is really in. The caller's variables
+# that point git at another repository, stop its search for one, or change its
+# configuration are dropped: with GIT_CEILING_DIRECTORIES=$HOME a repository
+# rooted at the home folder was not found, and its tracked files were removed
+# with exit 0 (TRACKER §3, steward r1 F3).
+_manifest_install_paths_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+        -u GIT_CEILING_DIRECTORIES -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
+        git "$@"
+}
+
+# The nearest directory at or above $1 (a directory) that has a `.git` entry:
+# a directory, a file or a link, working or not. Printed; fails when none has.
+_manifest_install_paths_git_ancestor() {
+    local dir
+    dir="$(cd -P -- "${1:-}" 2>/dev/null && pwd -P)" || return 1
+    while :; do
+        if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+            printf '%s\n' "${dir:-/}"
+            return 0
+        fi
+        [ -n "$dir" ] && [ "$dir" != "/" ] || return 1
+        dir="${dir%/*}"
+    done
+}
+
+# Succeeds, printing the reason, when git says $1 — or anything under it — is
+# tracked by the repository that contains it, and when git cannot answer for a
+# path that is inside a repository (no answer is not "untracked"). git cannot
+# answer when `ls-files` fails, and when `rev-parse` fails although a
+# directory above the path has a `.git`: a repository another user owns, a
+# `.git` file whose git directory is missing, a broken configuration. Fails
+# when $1 is in no repository, nothing under it is tracked, or git is not
+# installed.
+manifest_install_paths_git_tracked_reason() {
+    local path="${1:-}" dir spec inside out rc top
+    [ -n "$path" ] || return 1
+    command -v git >/dev/null 2>&1 || return 1
+    if [ -d "$path" ] && [ ! -L "$path" ]; then
+        dir="$path"; spec="."
+    else
+        dir="${path%/*}"; spec="${path##*/}"
+        [ -n "$dir" ] || dir="/"
+    fi
+    [ -d "$dir" ] || return 1
+    rc=0
+    inside="$(_manifest_install_paths_git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        top="$(_manifest_install_paths_git_ancestor "$dir")" || return 1
+        printf 'git could not say whether it is tracked (rev-parse exit %s, and %s/.git exists)\n' "$rc" "${top%/}"
+        return 0
+    fi
+    [ "$inside" = "true" ] || return 1
+    rc=0
+    out="$(_manifest_install_paths_git -C "$dir" ls-files -- "$spec" 2>/dev/null)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'git could not say whether it is tracked (ls-files exit %s)\n' "$rc"
+        return 0
+    fi
+    [ -n "$out" ] || return 1
+    top="$(_manifest_install_paths_git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"
+    printf 'it is tracked by git in %s\n' "${top:-the repository that holds it}"
+    return 0
+}
+
+# The uninstall plan for the user's state: one line per path, tab separated,
+#   <action> <path> <reason>
+# with action one of
+#   remove  removed by the apply
+#   keep    left in place (the user's state, or a repository's .git)
+#   refuse  left in place, and the run exits non-zero
+# It covers each entry of the state root and each configuration file outside
+# it. $1 is "true" for --purge. $2, optional, is one path to keep whatever the
+# mode (the global configuration when its confirmation was declined).
+#
+# The action is decided first and git is asked only about a path that would be
+# removed. Asking first turned a tracked path that was going to be kept anyway
+# into a refusal, so a default uninstall exited 1 for anyone who keeps their
+# configuration in a dotfiles repository (TRACKER §3, steward r1 F2).
+#
+# A state root that is a symbolic link to a directory (stow, a dotfiles
+# manager) is planned through the link: its entries are decided as usual, and
+# the link itself is a `keep` line, because it is the user's and is never
+# removed (F5).
+#
+# The lines are tab separated and one per path, so an entry whose name holds a
+# tab or a newline cannot be carried: a newline in a name used to add a line
+# of its own, and a file named `x<newline>remove<tab>victim` had the apply
+# remove `victim` relative to the current directory (F4). Such an entry is
+# named with `?` in place of those characters, kept, and refused when it would
+# have been removed.
+manifest_install_paths_uninstall_state_plan() {
+    local purge="${1:-false}" keep_path="${2:-}" state entry name shown action reason runtime_name
+    local config reason_tracked
+    state="$(manifest_install_paths_global_state_dir)"
+    if [ -d "$state" ]; then
+        if [ -L "$state" ]; then
+            printf 'keep\t%s\t%s\n' "$state" \
+                "a symbolic link to $(manifest_install_paths_physical_dir "$state"); the link stays, and what it holds is listed below"
+        fi
+        for entry in "$state"/* "$state"/.[!.]* "$state"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            name="${entry##*/}"
+            if [ "$name" = ".git" ]; then
+                printf 'keep\t%s\t%s\n' "$entry" "the state folder is a git repository"
+                continue
+            fi
+            action="keep"; reason="user state; removed only with --purge"
+            if [ -n "$keep_path" ] && [ "$entry" = "$keep_path" ]; then
+                reason="removal declined"
+            else
+                while IFS= read -r runtime_name; do
+                    if [ "$name" = "$runtime_name" ]; then
+                        action="remove"; reason="installed runtime"
+                        break
+                    fi
+                done < <(manifest_install_paths_runtime_entries)
+                if [ "$action" = "keep" ] && [ "$purge" = "true" ]; then
+                    action="remove"; reason="user state (--purge)"
+                fi
+            fi
+            case "$name" in
+                *$'\t'*|*$'\n'*)
+                    shown="${name//$'\t'/?}"; shown="${shown//$'\n'/?}"
+                    if [ "$action" = "remove" ]; then
+                        action="refuse"
+                        reason="its name holds a tab or a newline, shown here as ?; remove it by hand"
+                    fi
+                    printf '%s\t%s\t%s\n' "$action" "$state/$shown" "$reason"
+                    continue
+                    ;;
+            esac
+            if [ "$action" = "remove" ] && reason_tracked="$(manifest_install_paths_git_tracked_reason "$entry")"; then
+                action="refuse"; reason="$reason_tracked"
+            fi
+            printf '%s\t%s\t%s\n' "$action" "$entry" "$reason"
+        done
+    fi
+    while IFS= read -r config; do
+        [ -n "$config" ] || continue
+        [ -e "$config" ] || [ -L "$config" ] || continue
+        case "$config" in "$state"/*) continue ;; esac
+        if [ -n "$keep_path" ] && [ "$config" = "$keep_path" ]; then
+            printf 'keep\t%s\t%s\n' "$config" "removal declined"
+        elif [ "$purge" != "true" ]; then
+            printf 'keep\t%s\t%s\n' "$config" "configuration; removed only with --purge"
+        elif reason_tracked="$(manifest_install_paths_git_tracked_reason "$config")"; then
+            printf 'refuse\t%s\t%s\n' "$config" "$reason_tracked"
+        else
+            printf 'remove\t%s\t%s\n' "$config" "configuration (--purge)"
+        fi
+    done < <(manifest_install_paths_config_files)
+}
+
+# True when the plan may name $1 for removal: a direct entry of the state root
+# $2, or one of the configuration files. The apply removes nothing else,
+# whatever a plan line says (TRACKER §3, steward r1 F4).
+_manifest_install_paths_uninstall_state_may_remove() {
+    local path="${1:-}" state="${2:-}" name config
+    [ -n "$path" ] && [ -n "$state" ] || return 1
+    name="${path##*/}"
+    if [ "${path%/*}" = "$state" ]; then
+        case "$name" in ""|.|..) return 1 ;; esac
+        return 0
+    fi
+    while IFS= read -r config; do
+        [ -n "$config" ] && [ "$path" = "$config" ] && return 0
+    done < <(manifest_install_paths_config_files)
+    return 1
+}
+
+# Act on manifest_install_paths_uninstall_state_plan, with the same arguments.
+# Prints one line per path: "Removed <path>", "Kept <path> (<reason>)",
+# "Refused <path>: <reason>", "Skipped <path> (sandbox guard)" or
+# "Could not remove <path>". Removes the state root itself only when nothing
+# is left in it and it is not a symbolic link. Returns the number of paths
+# refused or not removed, capped at 255, so 0 means the plan was carried out.
+manifest_install_paths_uninstall_state_apply() {
+    local purge="${1:-false}" keep_path="${2:-}" action path reason problems=0 rc state
+    state="$(manifest_install_paths_global_state_dir)"
+    while IFS=$'\t' read -r action path reason; do
+        [ -n "$path" ] || continue
+        case "$action" in
+            keep)
+                echo "Kept $path ($reason)"
+                ;;
+            refuse)
+                echo "Refused $path: $reason; left untouched"
+                problems=$((problems + 1))
+                ;;
+            remove)
+                if ! _manifest_install_paths_uninstall_state_may_remove "$path" "$state"; then
+                    echo "Refused $path: it is not an entry of $state or a Manifest configuration file; left untouched"
+                    problems=$((problems + 1))
+                    continue
+                fi
+                rc=0
+                manifest_install_paths_assert_destructive_target_safe "$path" "rm state-entry" || rc=$?
+                if [ "$rc" -eq 3 ]; then
+                    echo "Skipped $path (sandbox guard); left untouched"
+                    continue
+                elif [ "$rc" -ne 0 ]; then
+                    echo "Could not remove $path (refused by the destructive-target guard)"
+                    problems=$((problems + 1))
+                    continue
+                fi
+                if rm -rf "$path" 2>/dev/null && [ ! -e "$path" ] && [ ! -L "$path" ]; then
+                    echo "Removed $path"
+                else
+                    echo "Could not remove $path"
+                    problems=$((problems + 1))
+                fi
+                ;;
+        esac
+    done < <(manifest_install_paths_uninstall_state_plan "$purge" "$keep_path")
+    if [ -d "$state" ] && [ ! -L "$state" ] && rmdir "$state" 2>/dev/null; then
+        echo "Removed $state (empty)"
+    fi
+    [ "$problems" -gt 255 ] && problems=255
+    return "$problems"
 }
 
 manifest_install_paths_user_bin_dir() {

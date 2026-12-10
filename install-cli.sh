@@ -469,7 +469,12 @@ cleanup_legacy_locations() {
 
     if [ -d "$legacy_location" ]; then
         print_status "Found legacy installation at: $legacy_location"
-        if ! manifest_install_paths_assert_destructive_target_safe "$legacy_location" "rm legacy-location"; then
+        # Ownership before the privileged remove: a legacy location that holds
+        # a `.git`, or that git tracks, is somebody's checkout and not an
+        # install (TRACKER §3, steward r1 F6).
+        if ! manifest_install_paths_is_owned_install_dir "$legacy_location"; then
+            print_warning "⚠️  Left $legacy_location in place: $(manifest_install_paths_install_dir_refusal_reason "$legacy_location")"
+        elif ! manifest_install_paths_assert_destructive_target_safe "$legacy_location" "rm legacy-location"; then
             print_warning "⚠️  Skipped removal of $legacy_location (sandbox tripwire)"
         # Try with sudo since it's a system location
         elif sudo rm -rf "$legacy_location" 2>/dev/null; then
@@ -508,13 +513,18 @@ cleanup_legacy_installation() {
     state_dir="$(manifest_install_paths_global_state_dir)"
     [ -d "$state_dir" ] || { print_status "No stray artifacts found"; return 0; }
 
-    local artifact name path
+    local artifact name path tracked
     local artifacts=(modules docs examples completions VERSION)
     local removed=0
     for name in "${artifacts[@]}"; do
         path="$state_dir/$name"
         if [ -e "$path" ]; then
-            if manifest_install_paths_assert_destructive_target_safe "$path" "rm legacy-artifact"; then
+            # Nothing a repository tracks is removed (FLEET_MANAGER_DESIGN.md,
+            # rule 2): a state folder kept in git may track a `docs/` of its
+            # owner's (TRACKER §3, steward r1 F6).
+            if tracked="$(manifest_install_paths_git_tracked_reason "$path")"; then
+                print_warning "⚠️  Left $path in place: $tracked"
+            elif manifest_install_paths_assert_destructive_target_safe "$path" "rm legacy-artifact"; then
                 rm -rf "$path"
                 print_success "✅ Removed stray $path"
                 removed=$((removed + 1))
@@ -1594,9 +1604,20 @@ cleanup_homebrew_install() {
     state_dir="$(manifest_install_paths_global_state_dir)"
     legacy_dir="$(manifest_install_paths_legacy_install_dir)"
 
-    local found_legacy=false
+    # ~/.manifest-cli is not a manual install by itself: every Homebrew install
+    # keeps its global configuration, audit log, trust records and rate state
+    # there too. Only the runtime in it is the manual footprint, so only the
+    # runtime entries count, and only they are removed (TRACKER §3 (vii);
+    # FLEET_MANAGER_DESIGN.md, "Install, upgrade, uninstall and doctor", rule 1).
+    # `ide/` does not count as a manual footprint: this channel writes it too
+    # (install_ide_command_catalog, below), so counting it would run this
+    # cleanup, and strip the shell profiles, on every Homebrew-channel run.
+    local found_legacy=false found_runtime=false action path reason
+    while IFS=$'\t' read -r action path reason; do
+        [ "$action" = "remove" ] && [ "${path##*/}" != "ide" ] && found_runtime=true
+    done < <(manifest_install_paths_uninstall_state_plan false)
     [ -f "$user_bin" ] && found_legacy=true
-    [ -d "$state_dir" ] && found_legacy=true
+    [ "$found_runtime" = "true" ] && found_legacy=true
     [ -d "$legacy_dir" ] && found_legacy=true
 
     if [ "$found_legacy" = "false" ]; then
@@ -1611,14 +1632,19 @@ cleanup_homebrew_install() {
             print_success "✅ Removed $user_bin"
         fi
     fi
-    if [ -d "$state_dir" ]; then
-        if manifest_install_paths_assert_destructive_target_safe "$state_dir" "rm state-dir"; then
-            rm -rf "$state_dir"
-            print_success "✅ Removed $state_dir"
+    if [ "$found_runtime" = "true" ]; then
+        # The same plan and apply both uninstall paths use: the runtime goes,
+        # the user's state stays, nothing git tracks is removed. A refusal is
+        # named by the apply; the Homebrew install goes ahead regardless.
+        if ! manifest_install_paths_uninstall_state_apply false ""; then
+            print_warning "⚠️  Some of the previous manual runtime in $state_dir was left in place (see above)"
         fi
     fi
     if [ -d "$legacy_dir" ]; then
-        if manifest_install_paths_assert_destructive_target_safe "$legacy_dir" "rm legacy-dir"; then
+        # Ownership before the privileged remove, as in cleanup_legacy_locations.
+        if ! manifest_install_paths_is_owned_install_dir "$legacy_dir"; then
+            print_warning "⚠️  Left $legacy_dir in place: $(manifest_install_paths_install_dir_refusal_reason "$legacy_dir")"
+        elif manifest_install_paths_assert_destructive_target_safe "$legacy_dir" "rm legacy-dir"; then
             sudo rm -rf "$legacy_dir" 2>/dev/null && \
                 print_success "✅ Removed $legacy_dir" || \
                 print_warning "⚠️  Could not remove $legacy_dir (may need manual cleanup)"

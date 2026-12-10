@@ -1295,8 +1295,8 @@ EOF
         "uninstall")
             if _manifest_cli_has_help_token "$@"; then
                 _render_help \
-                    "manifest uninstall [-y|--yes] [--dry-run] [--force]" \
-                    "Preview or remove Manifest CLI installation files. --force bypasses extra prompts only after -y selects apply mode."
+                    "manifest uninstall [-y|--yes] [--dry-run] [--force] [--purge]" \
+                    "Preview or remove Manifest CLI installation files. Your configuration and state in ~/.manifest-cli are kept; --purge removes them too. --force bypasses extra prompts only after -y selects apply mode."
                 return 0
             fi
             local execution_mode="preview"
@@ -1306,14 +1306,18 @@ EOF
                 return 1
             fi
             local force_flag="false"
+            local purge_flag="false"
             local uninstall_arg
             for uninstall_arg in "${remaining_args[@]}"; do
                 case "$uninstall_arg" in
                     --force)
                         force_flag="true"
                         ;;
+                    --purge)
+                        purge_flag="true"
+                        ;;
                     *)
-                        _render_help_error "Unknown uninstall option: $uninstall_arg" "manifest uninstall [-y|--yes] [--dry-run] [--force]"
+                        _render_help_error "Unknown uninstall option: $uninstall_arg" "manifest uninstall [-y|--yes] [--dry-run] [--force] [--purge]"
                         return 1
                         ;;
                 esac
@@ -1321,11 +1325,12 @@ EOF
             if [[ "$execution_mode" == "preview" ]]; then
                 local replay_command="manifest uninstall"
                 [[ "$force_flag" == "true" ]] && replay_command+=" --force"
-                preview_uninstall_manifest "$replay_command -y"
+                [[ "$purge_flag" == "true" ]] && replay_command+=" --purge"
+                preview_uninstall_manifest "$replay_command -y" "$purge_flag"
                 return 0
             fi
             manifest_execution_apply_header
-            uninstall_manifest "$force_flag" "$force_flag"
+            uninstall_manifest "$force_flag" "$force_flag" "$purge_flag"
             ;;
 
         "reinstall")

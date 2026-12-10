@@ -90,7 +90,7 @@ _manifest_complete() {
                     return 0
                     ;;
                 uninstall)
-                    COMPREPLY=( $(compgen -W "-y --yes --dry-run --force --help" -- "$cur") )
+                    COMPREPLY=( $(compgen -W "-y --yes --dry-run --force --purge --help" -- "$cur") )
                     return 0
                     ;;
                 reinstall)

@@ -121,6 +121,7 @@ find_completion_files() {
 
 _manifest_uninstall_print_artifact_plan() {
     local indent="${1:-  }"
+    local purge="${2:-false}"
     local install_locations=($(find_installation_locations))
     local cli_binaries=($(find_cli_binaries))
     local homebrew_installed=false
@@ -138,8 +139,12 @@ _manifest_uninstall_print_artifact_plan() {
         found=1
     fi
 
-    local location binary config_file data_dir profile_file
+    local location binary data_dir profile_file action path reason
     for location in "${install_locations[@]}"; do
+        # The state root is taken entry by entry below, never removed whole.
+        # Under any spelling: a trailing slash or a link to it is the same
+        # folder, and an exact string compare let those through (steward r1 F1).
+        manifest_install_paths_is_state_root "$location" && continue
         # Say in the preview what the apply will do: a directory that is not a
         # Manifest install is refused there, so it is not promised here.
         if manifest_install_paths_is_owned_install_dir "$location"; then
@@ -153,13 +158,18 @@ _manifest_uninstall_print_artifact_plan() {
         echo "${indent}Would remove CLI binary: $binary"
         found=1
     done
-    while IFS= read -r config_file; do
-        [ -n "$config_file" ] || continue
-        if [ -f "$config_file" ] || [ -d "$config_file" ]; then
-            echo "${indent}Would remove config artifact: $config_file"
-            found=1
-        fi
-    done < <(manifest_install_paths_config_files)
+    # The runtime in the state root, the user's state beside it, and the
+    # configuration files outside it: every path named, kept or removed
+    # (FLEET_MANAGER_DESIGN.md rule 1). One plan, shared with uninstall-cli.sh.
+    while IFS=$'\t' read -r action path reason; do
+        [ -n "$path" ] || continue
+        case "$action" in
+            remove) echo "${indent}Would remove: $path ($reason)" ;;
+            keep)   echo "${indent}Would keep: $path ($reason)" ;;
+            refuse) echo "${indent}Would refuse: $path ($reason; left untouched, and the run exits non-zero)" ;;
+        esac
+        found=1
+    done < <(manifest_install_paths_uninstall_state_plan "$purge")
     while IFS= read -r data_dir; do
         [ -n "$data_dir" ] || continue
         if [ -d "$data_dir" ]; then
@@ -182,13 +192,14 @@ _manifest_uninstall_print_artifact_plan() {
 
 preview_uninstall_manifest() {
     local replay_command="${1:-manifest uninstall -y}"
+    local purge="${2:-false}"
 
     if type manifest_execution_preview_header >/dev/null 2>&1; then
         manifest_execution_preview_header "manifest uninstall"
     else
         echo "Preview - no changes written: manifest uninstall"
     fi
-    _manifest_uninstall_print_artifact_plan "  "
+    _manifest_uninstall_print_artifact_plan "  " "$purge"
     if type manifest_execution_footer >/dev/null 2>&1; then
         manifest_execution_footer "$replay_command"
     else
@@ -304,44 +315,36 @@ remove_completion_file() {
     return 1
 }
 
-# Function to clean up configuration files and data directories
+# The runtime in the state root, the user's state, the configuration files and
+# the cache directories. The first three are one shared plan
+# (manifest_install_paths_uninstall_state_plan): the runtime goes, the state
+# and configuration stay unless $2 is "true" (--purge), and nothing git tracks
+# is removed. Returns the number of paths refused or not removed, so the
+# caller can exit non-zero.
 cleanup_config_files() {
     local skip_confirmations="${1:-false}"
+    local purge="${2:-false}"
     local global_yaml
     global_yaml="$(manifest_install_paths_user_global_config)"
 
-    # Gate deletion of the global YAML behind explicit double-confirm so the
-    # uninstall workflow can't silently destroy user-customized settings.
-    local skip_global_yaml=0
-    if [ -f "$global_yaml" ] && [ "$skip_confirmations" != "true" ]; then
+    # Under --purge the global configuration goes too, so ask before the state
+    # folder is touched: the question used to sit after the removal of the
+    # folder holding the file, where `[ -f ]` was already false, so it was
+    # never asked (TRACKER §3 (vii)).
+    local keep_path=""
+    if [ "$purge" = "true" ] && [ -f "$global_yaml" ] && [ "$skip_confirmations" != "true" ]; then
         if type _confirm_global_config_write &>/dev/null; then
-            if ! _confirm_global_config_write "delete" "$global_yaml" "uninstall removing user-customized global config"; then
+            if ! _confirm_global_config_write "delete" "$global_yaml" "uninstall --purge removing user-customized global config"; then
                 echo "ℹ️  Preserving global config: $global_yaml"
-                skip_global_yaml=1
+                keep_path="$global_yaml"
             fi
         fi
     fi
 
-    local cleaned=0 config_file data_dir
-    while IFS= read -r config_file; do
-        [ -n "$config_file" ] || continue
-        if [ "$config_file" = "$global_yaml" ] && [ "$skip_global_yaml" -eq 1 ]; then
-            continue
-        fi
-        if [ -f "$config_file" ] || [ -d "$config_file" ]; then
-            if ! manifest_install_paths_assert_destructive_target_safe "$config_file" "rm config"; then
-                continue
-            fi
-            echo "Removing config file: $config_file"
-            if rm -rf "$config_file"; then
-                echo "✅ Config file removed: $config_file"
-                ((cleaned+=1))
-            else
-                echo "❌ Failed to remove config file: $config_file"
-            fi
-        fi
-    done < <(manifest_install_paths_config_files)
+    local problems=0
+    manifest_install_paths_uninstall_state_apply "$purge" "$keep_path" || problems=$?
 
+    local cleaned=0 data_dir
     while IFS= read -r data_dir; do
         [ -n "$data_dir" ] || continue
         if [ -d "$data_dir" ]; then
@@ -359,8 +362,9 @@ cleanup_config_files() {
     done < <(manifest_install_paths_data_dirs)
 
     if [ $cleaned -eq 0 ]; then
-        echo "No configuration files or data directories found to clean up"
+        echo "No cache or plugin data directories found to clean up"
     fi
+    return "$problems"
 }
 
 # Function to clean up environment variables AND shell-profile entries.
@@ -376,7 +380,8 @@ cleanup_environment_variables() {
 uninstall_manifest() {
     local skip_confirmations="${1:-false}"  # true = skip confirmation prompts
     local non_interactive="${2:-false}"    # true = run without user interaction
-    
+    local purge="${3:-false}"              # true = remove the user's state too
+
     echo "Starting Manifest CLI uninstall process..."
     
     # Find all installation locations
@@ -399,15 +404,20 @@ uninstall_manifest() {
     if [ "$homebrew_installed" = "true" ]; then
         echo "  🍺 Homebrew package: $(manifest_install_paths_homebrew_formula)"
     fi
-    local state_dir
+    local state_dir action path reason
     state_dir="$(manifest_install_paths_global_state_dir)"
     for location in "${install_locations[@]}"; do
-        if [[ "$location" == "$state_dir" ]]; then
-            echo "  📁 $location (state/data directory: logs, config markers)"
-        else
-            echo "  📁 $location"
-        fi
+        manifest_install_paths_is_state_root "$location" && continue
+        echo "  📁 $location"
     done
+    while IFS=$'\t' read -r action path reason; do
+        [ -n "$path" ] || continue
+        case "$action" in
+            remove) echo "  🗑  $path ($reason)" ;;
+            keep)   echo "  📌 $path (kept: $reason)" ;;
+            refuse) echo "  ⛔ $path (refused: $reason)" ;;
+        esac
+    done < <(manifest_install_paths_uninstall_state_plan "$purge")
     for binary in "${cli_binaries[@]}"; do
         echo "  🔧 $binary"
     done
@@ -459,6 +469,8 @@ uninstall_manifest() {
     # `|| _rc=$?` keeps this set -e-safe while still capturing the code.
     local _rc
     for location in "${install_locations[@]}"; do
+        # The state root is taken entry by entry in cleanup_config_files.
+        manifest_install_paths_is_state_root "$location" && continue
         _rc=0; remove_installation_directory "$location" || _rc=$?
         if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 3 ]; then ((errors+=1)); fi
     done
@@ -476,8 +488,10 @@ uninstall_manifest() {
         if [ "$_rc" -ne 0 ] && [ "$_rc" -ne 3 ]; then ((errors+=1)); fi
     done
     
-    # Clean up configuration files
-    cleanup_config_files "$skip_confirmations"
+    # The runtime in the state root, the user's state, configuration and caches.
+    # Every refusal or failed removal counts as an error.
+    _rc=0; cleanup_config_files "$skip_confirmations" "$purge" || _rc=$?
+    errors=$((errors + _rc))
     
     # Clean up environment variables
     cleanup_environment_variables
@@ -485,6 +499,9 @@ uninstall_manifest() {
     # Summary
     if [ $errors -eq 0 ]; then
         echo "✅ Manifest CLI uninstalled successfully"
+        if [ "$purge" != "true" ] && [ -d "$state_dir" ]; then
+            echo "📌 Your configuration and state were kept in $state_dir (listed above); --purge removes them."
+        fi
         echo ""
         echo "💡 Environment variables and shell profile entries have been cleaned up"
         echo "   You may need to restart your terminal or run 'source ~/.zshrc' (or equivalent)"
