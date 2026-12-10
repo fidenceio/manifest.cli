@@ -159,9 +159,28 @@ Remove it:
 manifest uninstall -y
 ```
 
-Deleting your global configuration takes an extra confirmation on top of `-y`. This
-protects `~/.manifest-cli/manifest.config.global.yaml` from being deleted by accident.
-`--force` skips the extra confirmations, and it takes effect only together with `-y`.
+This removes the installed CLI and keeps your configuration and state in
+`~/.manifest-cli`: the global configuration, the audit log, trust records and
+rate-limit state. Reinstall later and they are still there. The plan lists each path it
+keeps and each path it removes.
+
+To remove your configuration and state as well:
+
+```bash
+manifest uninstall --purge -y
+```
+
+`--purge` asks before it deletes `~/.manifest-cli/manifest.config.global.yaml`.
+`--force` skips that question, and it takes effect only together with `-y`. A path Git
+tracks is not removed, even with `--purge`. If you keep your home folder in a Git
+repository, a tracked file that would have been removed is left in place, named in the
+output, and the command exits `1`. This relies on the repository having a `.git` at its
+root: a work tree whose Git directory is kept elsewhere
+(`git --git-dir=… --work-tree=$HOME`) is not detected, so check the plan first.
+
+Without a working `manifest`, run `./uninstall-cli.sh` from the source checkout. It
+keeps the same paths and takes `--purge` too; with `--purge -y` it does not ask about
+the global configuration.
 
 ## Troubleshooting
 

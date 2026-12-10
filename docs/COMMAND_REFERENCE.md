@@ -854,7 +854,7 @@ can still find a commit that you have moved away from.
 ```bash
 manifest cleanup [repo|fleet|state] [--dry-run] [-y|--yes]
 manifest upgrade
-manifest uninstall [--dry-run] [-y|--yes] [--force]
+manifest uninstall [--dry-run] [-y|--yes] [--force] [--purge]
 manifest reinstall [--dry-run] [-y|--yes]
 manifest security [--write]
 manifest test [suite]
@@ -907,9 +907,15 @@ repository with no `origin` remote, where the release commands refuse.
 `upgrade` updates Manifest CLI. It needs a Manifest Cloud plugin. If you installed with
 Homebrew, run `brew update && brew upgrade manifest`.
 
-`uninstall` plans by default. It keeps your global config unless you separately confirm
-its removal. `--force` skips the extra prompts, and only after `-y` has chosen to
-apply.
+`uninstall` plans by default. It removes the installed CLI and keeps your configuration
+and state: the global config, the audit log, trust records and rate-limit state in
+`~/.manifest-cli`, and any older config files such as `~/.manifestrc`. The plan names
+every path it keeps and every path it removes. `--purge` removes your configuration and
+state too; it asks before deleting the global config unless `--force` is given. A path
+Git tracks is not removed, even with `--purge`: one that would have been removed is
+named as refused and the command exits `1`. A work tree whose Git directory is kept
+elsewhere, with no `.git` at its root, is not detected. `--force` skips the extra
+prompts, and only after `-y` has chosen to apply.
 
 `reinstall` removes Manifest CLI and installs it again. It plans by default.
 

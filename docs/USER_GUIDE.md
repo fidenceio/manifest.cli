@@ -1169,8 +1169,9 @@ release that fixes the problem, not an attempt to erase the old one.
 manifest security          # read-only checks; writes nothing
 manifest security --write  # also save a timestamped report to the docs archive
 manifest upgrade           # update the CLI (needs Manifest Cloud; see below)
-manifest uninstall         # shows what it would remove
-manifest uninstall -y
+manifest uninstall         # shows what it would remove and what it keeps
+manifest uninstall -y      # removes the CLI; keeps your config and state
+manifest uninstall --purge -y   # removes your config and state too
 ```
 
 `manifest security` runs five checks:

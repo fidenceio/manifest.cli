@@ -12,7 +12,52 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A fleet stops at a group's root, and locks every member before it ships — the newest change; its release is the first CHANGELOG entry that mentions `group root`
+## Uninstall keeps your configuration and state — the newest change; its release is the first CHANGELOG entry that mentions `uninstall --purge`
+
+**What changed.** `manifest uninstall`, the uninstall phase of `manifest reinstall`, and
+`./uninstall-cli.sh` used to remove all of `~/.manifest-cli`. That folder holds the
+installed CLI and also your global configuration, the audit log, trust records and
+rate-limit state. The standalone script named only the folder and said every artifact
+was removed. `manifest uninstall` was documented to ask before deleting the global
+configuration, but it removed the folder holding it first, so the question was never
+asked. `install-cli.sh` removed the same folder whenever it installed through Homebrew,
+including a re-run on a machine already installed with Homebrew, and then wrote a
+default global configuration in its place.
+
+Now all four remove only the installed CLI from that folder (`runtime/`, `current`,
+the `ide/` command catalog the installer writes, and the files an older install put
+there directly) and keep everything else. Older config files outside it, such as
+`~/.manifestrc`, are kept too. The plan lists each path as kept or removed. If
+`~/.manifest-cli` is a symbolic link, its contents are handled the same way and the
+link itself stays.
+
+`manifest uninstall` and `./uninstall-cli.sh` take a new `--purge` flag, which removes
+your configuration and state as well. `manifest uninstall --purge` asks before deleting
+the global configuration unless `--force` is given; `./uninstall-cli.sh --purge -y`
+does not ask. `manifest reinstall` and `install-cli.sh` have no such flag and always
+keep your configuration and state.
+
+A path Git tracks is not removed, with or without `--purge`. It is named as refused
+and left in place, and so is a path inside a repository that Git cannot open. After a
+refusal `manifest uninstall` and `./uninstall-cli.sh` exit `1`; `manifest reinstall`
+and `install-cli.sh` report it and carry on. A tracked path that would have been kept
+anyway is simply kept. A `~/.manifest-cli` that is itself a Git repository keeps its
+`.git`.
+
+One case is not detected: a work tree whose Git directory is kept somewhere else, with
+no `.git` in the work tree (the bare-repository dotfiles setup,
+`git --git-dir=… --work-tree=$HOME`). Git run inside such a folder does not find the
+repository, so its tracked files are treated as untracked. If you keep your home
+folder that way, run the plan first and check what it lists as removed.
+
+- *Who is affected.* Anyone who runs uninstall expecting a clean slate, anyone who
+  switches to Homebrew with `install-cli.sh` expecting the old folder gone, and anyone
+  who keeps their home folder in a Git repository.
+- *What to do.* To remove everything as before, run `manifest uninstall --purge` or
+  `./uninstall-cli.sh --purge`. If a tracked path is refused, remove it from your
+  repository first, or leave it.
+
+## A fleet stops at a group's root, and locks every member before it ships — its release is the first CHANGELOG entry that mentions `group root`
 
 **What changed.** Four changes to how Manifest finds a fleet and ships it. Each of them
 can make a command that used to succeed exit non-zero.
