@@ -45,6 +45,29 @@ teardown() {
     grep -q "# Documentation Review" "$report"
 }
 
+@test "release documentation review covers the release range, not only the version commit's own files (§143(a))" {
+    git tag v1.0.0
+    mkdir -p modules/core
+    echo "# change" > modules/core/manifest-core.sh
+    git add modules/core/manifest-core.sh
+    git commit -q -m "change a command"
+    # What the version commit itself has pending: VERSION and the changelog.
+    echo "1.0.1" > VERSION
+    echo "# Changelog" > CHANGELOG.md
+
+    run manifest_smart_documentation_review "Bump version to 1.0.1" release
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Documentation impact detected"* ]]
+    report="$(ls docs/documentation-reviews/DOC_REVIEW_*.md)"
+    grep -q "command_surface_changed: 1" "$report"
+
+    # Control: a non-release commit still reviews only what it commits.
+    rm -f docs/documentation-reviews/DOC_REVIEW_*.md
+    run manifest_smart_documentation_review "Bump version to 1.0.1"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Documentation impact appears low."* ]]
+}
+
 @test "documentation review recognizes docs changes alongside runtime changes" {
     mkdir -p modules/fleet docs
     echo "# change" > modules/fleet/manifest-fleet-plan.sh
@@ -124,9 +147,10 @@ teardown() {
 
     [ "$status" -eq 0 ]
     # The auto-commit is described, not dropped — that is what this test has
-    # always been for. The docs/ and tests/ arms carry it.
-    [[ "$output" == *"Update documentation and examples"* ]]
-    [[ "$output" == *"Add regression coverage for the changed CLI workflow"* ]]
+    # always been for. Since §143(b) it is drafted file by file from the diff.
+    [[ "$output" == *'- Add `modules/recipe/manifest-recipe.sh`'* ]]
+    [[ "$output" == *'- Add `docs/contracts/recipe.schema.json`'* ]]
+    [[ "$output" == *'- Add `tests/recipe.bats`'* ]]
     [[ "$output" != *"Auto-commit before Manifest process"* ]]
     # §78: no product claim inferred from a path. Touching modules/recipe/ is
     # not evidence that recipe support was added in this release.
@@ -151,12 +175,12 @@ teardown() {
     # changelog that says so is stale the moment it is written.
     [[ "$output" != *"Add GitHub Release publishing support"* ]]
     [[ "$output" != *"Add smart ship preview summaries"* ]]
-    # Control: what a path CAN evidence is still said.
-    [[ "$output" == *"Update documentation and examples"* ]]
-    [[ "$output" == *"Add regression coverage for the changed CLI workflow"* ]]
+    # Control: what a path CAN evidence is still said: which file, and how.
+    [[ "$output" == *'- Add `examples/manifest.config.yaml.example`'* ]]
+    [[ "$output" == *'- Add `tests/github_actions_status.bats`'* ]]
 }
 
-@test "§78 a change with no describable path gets the honest count, not a feature claim" {
+@test "§78 a change with no describable path is named file by file, not as a feature claim (§143(b))" {
     git tag v0.9.0
     mkdir -p modules/workflow modules/core
     echo "# orchestrator" > modules/workflow/manifest-orchestrator.sh
@@ -167,7 +191,8 @@ teardown() {
     run get_git_changes "1.0.0"
 
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Update 2 files before release"* ]]
+    [[ "$output" == *'- Add `modules/workflow/manifest-orchestrator.sh`'* ]]
+    [[ "$output" == *'- Add `modules/core/manifest-ship.sh`'* ]]
     [[ "$output" != *"Add GitHub Release publishing support"* ]]
 }
 
@@ -184,10 +209,10 @@ teardown() {
 
     [ "$status" -eq 0 ]
     [[ "$output" != *"Update release copy and configuration examples"* ]]
-    [[ "$output" == *"Update documentation and examples"* ]]
+    [[ "$output" == *'- Add `README.md`'* ]]
 }
 
-@test "root changelog auto-commit gets a descriptive release note" {
+@test "root changelog auto-commit is named like any other file, not counted (§143(b))" {
     git tag v0.9.0
     echo "# Changelog" > CHANGELOG.md
     git add CHANGELOG.md
@@ -196,7 +221,7 @@ teardown() {
     run get_git_changes "1.0.0"
 
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Backfill and clarify release history in the root changelog"* ]]
+    [[ "$output" == *'- Add `CHANGELOG.md`'* ]]
     [[ "$output" != *"Update 1 files before release"* ]]
 }
 

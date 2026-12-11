@@ -90,7 +90,7 @@ control first because this measurement has a known trap:
 # WRONG — git grep ERE has no \b; this returns 0 for everything
 git grep -o -E '§44\b' -- ':!docs/TRACKER.md'
 # RIGHT — control first, then the real count
-git grep -o -E '§44([^0-9]|$)' -- ':!docs/TRACKER.md' ':!docs/zArchive' ':!CHANGELOG.md' | grep -c .
+git grep -o -E '§44([^0-9]|$)' -- ':!docs/TRACKER.md' ':!zArchive' ':!CHANGELOG.md' | grep -c .
 ```
 
 Current load, for judgment: `§5` **95**, `§44` **64**, `§2` **43**, `§6` **33**, `§78` **29**,

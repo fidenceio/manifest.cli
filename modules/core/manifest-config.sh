@@ -1152,6 +1152,10 @@ set_default_configuration() {
     # The freshness clock advances only on a real PASS — a stamp-only skip never
     # bumps it, so repeated stamps can never keep the window green without tests.
     export MANIFEST_CLI_RELEASE_GATE_FRESHNESS_DAYS="${MANIFEST_CLI_RELEASE_GATE_FRESHNESS_DAYS:-30}"
+    # Grace period after a ship (§136): within this window of the last full
+    # gate pass whose release was tagged, the gate runs only the tests for what
+    # changed since that tag. 30m / 1h / 90s, or off.
+    export MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN="${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}"
     # The scaffolded gate (scripts/run-tests.sh) runs its checks in a container
     # against a READ-ONLY mount of the checkout, copied inside, so no cache,
     # build output or volume mount point is ever created on the host. `true`
@@ -1235,7 +1239,9 @@ set_default_configuration() {
     
     # Documentation Configuration
     export MANIFEST_CLI_DOCS_FOLDER="${MANIFEST_CLI_DOCS_FOLDER:-docs}"
-    export MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-docs/zArchive}"
+    # Empty means "derived": <files.archive_dir>/docs (TRACKER §142). See
+    # manifest_docs_archive_folder_rel.
+    export MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-}"
     export MANIFEST_CLI_DOCS_RETAIN="${MANIFEST_CLI_DOCS_RETAIN:-10 versions}"
     export MANIFEST_CLI_DOCS_TEMPLATE_DIR="${MANIFEST_CLI_DOCS_TEMPLATE_DIR:-}"
     export MANIFEST_CLI_DOCS_GENERATE_ENABLED="${MANIFEST_CLI_DOCS_GENERATE_ENABLED:-true}"
@@ -1269,10 +1275,11 @@ set_default_configuration() {
     export MANIFEST_CLI_RELEASE_NOTES_PROVIDER="${MANIFEST_CLI_RELEASE_NOTES_PROVIDER:-local}"
     export MANIFEST_CLI_RELEASE_NOTES_COMMAND="${MANIFEST_CLI_RELEASE_NOTES_COMMAND:-}"
     export MANIFEST_CLI_RELEASE_NOTES_REQUIRED="${MANIFEST_CLI_RELEASE_NOTES_REQUIRED:-false}"
-    # off | auto | always. Default off: pausing a ship that used to run to
-    # completion is a behaviour change, so it is asked for, never inherited
-    # by upgrading (§78).
-    export MANIFEST_CLI_DOCS_HANDOFF="${MANIFEST_CLI_DOCS_HANDOFF:-off}"
+    # off | sweep | auto | always. Default sweep (decided 2026-12-11, §143(b)):
+    # pause only when a release swept up uncommitted work, whose notes Manifest
+    # can only draft from the diff, so whoever is driving confirms or edits them.
+    # off restores the old never-pause behaviour (§78).
+    export MANIFEST_CLI_DOCS_HANDOFF="${MANIFEST_CLI_DOCS_HANDOFF:-sweep}"
     
     # File and directory names
     export MANIFEST_CLI_README_FILE="${MANIFEST_CLI_README_FILE:-README.md}"
@@ -1531,7 +1538,7 @@ configure_interactive() {
     echo ""
     echo "Docs + automation:"
     docs_folder=$(_manifest_config_prompt_value "Docs folder" "${MANIFEST_CLI_DOCS_FOLDER:-docs}")
-    docs_archive=$(_manifest_config_prompt_value "Docs archive folder" "${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-docs/zArchive}")
+    docs_archive=$(_manifest_config_prompt_value "Docs archive folder" "$(manifest_docs_archive_folder_rel)")
     auto_update=$(_manifest_config_prompt_value "Auto-upgrade enabled (true/false)" "${MANIFEST_CLI_AUTO_UPDATE:-true}")
     update_cooldown=$(_manifest_config_prompt_value "Upgrade cooldown (minutes)" "${MANIFEST_CLI_UPDATE_COOLDOWN:-30}")
 
@@ -1647,6 +1654,7 @@ show_configuration() {
     echo "   Release Tag Target: ${MANIFEST_CLI_RELEASE_TAG_TARGET}"
     echo "   Release Gate: ${MANIFEST_CLI_RELEASE_GATE}"
     echo "   Release Gate Freshness: ${MANIFEST_CLI_RELEASE_GATE_FRESHNESS_DAYS} days"
+    echo "   Release Gate Grace: ${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}"
     echo "   GitHub Release: ${MANIFEST_CLI_GITHUB_RELEASE_ENABLED}"
     echo "   Push Strategy: ${MANIFEST_CLI_GIT_PUSH_STRATEGY}"
     echo "   Pull Strategy: ${MANIFEST_CLI_GIT_PULL_STRATEGY}"
@@ -1667,7 +1675,7 @@ show_configuration() {
     
     echo "📚 Documentation Configuration:"
     echo "   Docs Folder: ${MANIFEST_CLI_DOCS_FOLDER}"
-    echo "   Archive Folder: ${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER}"
+    echo "   Archive Folder: $(manifest_docs_archive_folder_rel)"
     echo "   Retain: ${MANIFEST_CLI_DOCS_RETAIN}"
     echo "   Release Notes Provider: ${MANIFEST_CLI_RELEASE_NOTES_PROVIDER}"
     if [ -n "${MANIFEST_CLI_RELEASE_NOTES_COMMAND}" ]; then
@@ -1730,6 +1738,39 @@ get_docs_folder() {
     echo "$project_root/$MANIFEST_CLI_DOCS_FOLDER"
 }
 
+# One archive root (TRACKER §142, decided 2026-12-10): files.archive_dir
+# (default zArchive) holds every retired file, and superseded documentation
+# goes to <root>/docs. docs.archive_folder overrides only the documentation
+# part. Its previous default, docs/zArchive, was written out verbatim by the
+# installer and the example configuration, so it is read as "the default" and
+# not as a choice: docs/ holds current documentation only.
+manifest_docs_archive_folder_legacy() {
+    printf '%s\n' "docs/zArchive"
+}
+
+# The documentation archive, relative to the project root.
+manifest_docs_archive_folder_rel() {
+    local root="${MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR:-zArchive}"
+    root="${root%/}"
+    local folder="${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-}"
+    local norm="${folder#./}"
+    norm="${norm%/}"
+    if [[ -z "$norm" || "$norm" == "$(manifest_docs_archive_folder_legacy)" ]]; then
+        printf '%s/docs\n' "$root"
+    else
+        printf '%s\n' "$folder"
+    fi
+}
+
+# True when the configuration names a documentation archive of its own.
+manifest_docs_archive_folder_is_custom() {
+    local root="${MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR:-zArchive}"
+    local rel
+    rel="$(manifest_docs_archive_folder_rel)"
+    rel="${rel#./}"
+    [[ "${rel%/}" != "${root%/}/docs" ]]
+}
+
 # Get documentation archive folder path
 get_docs_archive_folder() {
     local project_root="$1"
@@ -1741,7 +1782,7 @@ get_docs_archive_folder() {
         project_root="."
     fi
     
-    echo "$project_root/$MANIFEST_CLI_DOCS_ARCHIVE_FOLDER"
+    echo "$project_root/$(manifest_docs_archive_folder_rel)"
 }
 
 # Export functions for use in other modules
@@ -1753,6 +1794,9 @@ export -f configure_interactive
 export -f _manifest_config_review_and_confirm
 export -f get_docs_folder
 export -f get_docs_archive_folder
+export -f manifest_docs_archive_folder_legacy
+export -f manifest_docs_archive_folder_rel
+export -f manifest_docs_archive_folder_is_custom
 
 # Note: Configuration loading is handled explicitly by the main CLI module
 # to ensure proper initialization order and avoid duplicate loading

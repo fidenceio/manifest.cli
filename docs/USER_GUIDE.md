@@ -221,6 +221,8 @@ A release works through these main steps, in order:
 
 1. Run the release gate (by default, your project's tests). If it fails, the release
    stops and nothing has changed.
+   Within an hour of a release whose gate ran in full, on the same system, it tests
+   only what changed since that release's tag (see below).
 2. Commit whatever you had uncommitted (see the next section).
 3. Bring in the latest changes from the remote.
 4. Raise `VERSION`, add a `CHANGELOG.md` entry, and regenerate the docs.
@@ -229,6 +231,16 @@ A release works through these main steps, in order:
 7. Publish a GitHub Release.
 8. In Manifest's own repository only, publish the Homebrew formula. This goes to the
    Homebrew tap and adds no commit to the Manifest repository.
+
+**The grace period after a release.** `release.gate_grace_within` (default `60m`; `off`
+turns it off) narrows the gate of the *next* release after one whose gate ran the full
+suite. It applies only when HEAD's latest tag is that release's own tag, on the same
+operating system, and only to an auto-detected `scripts/run-tests.sh` that implements
+`--changed` (Manifest's own runner does; the one `manifest init` writes does not). The
+runner receives the files changed since the tag, uncommitted and untracked ones
+included, and still runs the full suite for anything it cannot place. A narrowed
+release does not start a new window, so the release after it runs in full. A
+`release.gate_command` is never narrowed.
 
 `--local -y` stops after step 5. The
 [CLI Transaction Map](CLI_TRANSACTION_MAP.md) describes every step in detail.
@@ -308,10 +320,15 @@ the command: a person, or an AI agent working in your terminal.
 ```yaml
 # manifest.config.yaml — safe to commit: it names no program to run
 docs:
-  handoff: "auto"     # off (default) | auto | always
+  handoff: "auto"     # sweep (default) | off | auto | always
 ```
 
-- **`off`** is the default and changes nothing.
+- **`sweep`** is the default. It pauses only when the release swept up uncommitted
+  work into Manifest's "Auto-commit before Manifest process" commit. Nobody wrote a
+  message for that work, so Manifest drafts its bullets from the diff (each file, and
+  what in it changed) and stops so that you can confirm or edit them. Never in CI.
+  Files Manifest itself creates on a first release never cause a pause.
+- **`off`** never pauses.
 - **`auto`** pauses when Manifest detects an AI coding agent driving the session. It
   never pauses in CI, even when an agent is running there. A pipeline that stops to
   wait for someone is broken, not careful.
@@ -322,6 +339,10 @@ A fleet release never pauses its members, whatever the setting says.
 
 When the release pauses, it exits with code `4`. This is not a failure. No release
 commit, tag or push has been made. Three things are waiting for you:
+
+On a `sweep` pause, your swept-up work *has* been committed locally (that commit is
+the reason for the pause); the release commit, tag and push have not. Whatever the
+reason, three things are waiting for you:
 
 - `VERSION` holds the new version, uncommitted.
 - `CHANGELOG.md` holds a skeleton entry, uncommitted.
@@ -343,7 +364,7 @@ commits anything, it verifies five rules:
 | R2 | That section has at least one bullet |
 | R3 | No version placeholder is left in tracked markdown |
 | R4 | The section contains no assistant boilerplate ("As an AI", "Sure, here", …) |
-| R5 | That section is not byte-identical to the skeleton Manifest wrote at the pause. In other words, someone has edited it |
+| R5 | That section is not byte-identical to the skeleton Manifest wrote at the pause. In other words, someone has edited it. Not checked on a `sweep` pause: there the draft may stand as written |
 
 If a rule fails, the release stops again with code `4`, names every rule that failed,
 and commits nothing. Fix the problem and run the command again.

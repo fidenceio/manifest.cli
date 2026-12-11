@@ -212,6 +212,47 @@ _handoff_state_date() {
     [ -s "$SCRATCH/work/.git/manifest-ship/handoff/skeleton-section.md" ]
 }
 
+@test "sweep (default): a ship that sweeps up work pauses with a drafted changelog, and the re-run accepts the draft as is (§143(b))" {
+    write_repo
+    unset MANIFEST_CLI_DOCS_HANDOFF
+    # R3 is not what this test is about: clear the fixture's placeholder first.
+    sed -i.bak 's/Coming in vNEXT: nothing yet./Coming next: nothing yet./' "$SCRATCH/work/docs/GUIDE.md"
+    rm -f "$SCRATCH/work/docs/GUIDE.md.bak"
+    mkdir -p "$SCRATCH/work/lib"
+    printf 'greet() {\n  echo hi\n}\n' > "$SCRATCH/work/lib/greet.sh"
+
+    run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    grep -q "Why it paused" "$(brief_path)"
+    # The brief says what a sweep pause actually is: the work was committed,
+    # the bullets are a draft that may stand, and R5 is not demanded.
+    grep -q "WAS committed locally" "$(brief_path)"
+    refute grep -q "Nothing has been committed" "$(brief_path)"
+    refute grep -q "leaving them exactly as generated fails" "$(brief_path)"
+    # Files changed reads from the last tag, so the swept file is listed.
+    grep -q "lib/greet.sh" "$(brief_path)"
+    grep -q 'Add `lib/greet.sh`' "$SCRATCH/work/CHANGELOG.md"
+    refute git -C "$SCRATCH/work" rev-parse v1.2.4
+
+    # Confirm: re-run without touching the draft.
+    run_manifest ship repo patch --local -y
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"R5 "* ]]
+    [[ "$output" == *"handoff verified"* ]]
+    [ "$(git -C "$SCRATCH/work" show HEAD:VERSION)" = "1.2.4" ]
+}
+
+@test "CONTROL: sweep (default) does not pause a ship with nothing to sweep (§143(b))" {
+    write_repo
+    unset MANIFEST_CLI_DOCS_HANDOFF
+    sed -i.bak 's/Coming in vNEXT: nothing yet./Coming next: nothing yet./' "$SCRATCH/work/docs/GUIDE.md"
+    rm -f "$SCRATCH/work/docs/GUIDE.md.bak"
+    git -C "$SCRATCH/work" commit -qam "docs: drop the placeholder"
+    run_manifest ship repo patch --local -y
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$SCRATCH/work" show HEAD:VERSION)" = "1.2.4" ]
+}
+
 @test "CONTROL: R5 passes on a section the driver actually rewrote" {
     # The other half of the mutation, without which R5 could be a rule that
     # nothing can ever satisfy. THE GUARD below asserts the same landing for a

@@ -119,7 +119,7 @@ automation.
   gitleaks in CI, and the Apache-2.0 `LICENSE`, `SECURITY.md` and `CONTRIBUTING.md`.
   Each change landed with bats tests.
 - **2026-04-25** — Point-in-time analysis of v44.2.0, archived at
-  [`docs/zArchive/v44/`](zArchive/v44/SECURITY_ANALYSIS_REPORT_v44.2.0_20260425T195739Z.md).
+  [`zArchive/docs/v44/`](../zArchive/docs/v44/SECURITY_ANALYSIS_REPORT_v44.2.0_20260425T195739Z.md).
 
 **The August 2026 assurance audit.** A full 13-phase audit ran against v59.2.1. Its
 working files are not in the repository, so this file and `docs/TRACKER.md` are the

@@ -1154,25 +1154,29 @@ $MANIFEST_CLI_INSTALL_LOCATION/docs/COMMAND_REFERENCE.md
 
 ## Exit code 4 means the release paused for you — it is NOT a failure
 
-If \`manifest ship repo …\` exits 4, the repository has \`docs.handoff\` enabled.
-Nothing was committed, tagged or pushed. Manifest bumped \`VERSION\`, wrote a
-\`CHANGELOG.md\` skeleton, and stopped so that whoever is driving can write the
-real documentation.
+If \`manifest ship repo …\` exits 4, the documentation handoff paused it: either
+\`docs.handoff\` is \`auto\` or \`always\`, or (the default, \`sweep\`) the ship swept up
+uncommitted work. The release commit was not made, and nothing was tagged or pushed.
+Manifest bumped \`VERSION\`, wrote a \`CHANGELOG.md\` section (for swept-up work, a
+draft read from the diff), and stopped so that whoever is driving can confirm or write
+the real documentation.
 
 Do this, in order:
 
 1. Read the brief. Its path is printed, under \`.git/manifest-ship/handoff/\`.
 2. Rewrite the bullets under the \`## [X.Y.Z] - <date>\` heading in
-   \`CHANGELOG.md\`. Keep that heading exactly as written, date included.
+   \`CHANGELOG.md\`. Keep that heading exactly as written, date included. On a
+   sweep pause (the brief says "Why it paused") the bullets are a draft read from
+   the diff: keep them if they are right.
 3. Fix anything the brief's stale scan lists — old version strings, leftover
    \`vNEXT\` placeholders.
 4. Re-run the identical command. It verifies your edits, then commits, tags and
    pushes. It does NOT regenerate the changelog: your text is what ships.
 
-Step 2 is not optional. The re-run refuses a section that is still byte-identical
-to the skeleton Manifest generated (rule R5) — so re-running without rewriting
-the bullets pauses again rather than releasing. Every other rule is satisfied by
-that skeleton already; R5 is the one that checks the work was actually done.
+Except on a sweep pause, step 2 is not optional. The re-run refuses a section that
+is still byte-identical to the skeleton Manifest generated (rule R5) — so re-running
+without rewriting the bullets pauses again rather than releasing. Every other rule
+is satisfied by that skeleton already; R5 is the one that checks the work was done.
 
 Do not treat exit 4 as a broken release and do not try to recover from it: there
 is nothing to undo. Re-running the same command is the whole remedy.
@@ -1231,7 +1235,7 @@ git:
 
 docs:
   folder: "docs"
-  archive_folder: "docs/zArchive"
+  archive_folder: ""
   generate:
     enabled: true
     changelog: true

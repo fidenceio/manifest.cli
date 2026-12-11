@@ -86,7 +86,7 @@ feature is turned on:
     wording.
 11. Archive sweep. This step is a `local-write` that **deletes files**, so it is listed
     here. First, audit files that record a single point in time move into
-    `docs/zArchive/`. Then temporary files are removed. That removal never touches `.git` and never touches a file that Git
+    `zArchive/docs/`. Then temporary files are removed. That removal never touches `.git` and never touches a file that Git
     tracks. Under the docs tree it removes only `*.tmp`, `*.temp`, `*.bak`, `*.backup`
     and `*~`. Across the whole tree it removes only `.DS_Store` and `Thumbs.db`. The
     preview names the files it would remove.

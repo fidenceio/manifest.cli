@@ -53,7 +53,7 @@ a filesystem path or a folder name.
 
 | Install route | What lands on the user's disk | What runs |
 | --- | --- | --- |
-| Homebrew formula | every top-level file and folder that is not a dot-entry: `modules/`, `scripts/`, `docs/` (including `docs/TRACKER.md` and `docs/zArchive/`), `tests/`, `examples/`, `formula/`, `robots.txt`, … | `modules/` through the wrapper |
+| Homebrew formula | every top-level file and folder that is not a dot-entry: `modules/`, `scripts/`, `docs/` (including `docs/TRACKER.md`), `zArchive/`, `tests/`, `examples/`, `formula/`, `robots.txt`, … | `modules/` through the wrapper |
 | `install-cli.sh` | `modules/`, `docs/`, `examples/`, `completions/`, `VERSION` | `modules/` through the wrapper |
 
 So **"is this file in the repo?" does not answer "does this reach users?"**

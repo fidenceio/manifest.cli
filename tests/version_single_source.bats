@@ -33,7 +33,7 @@ load 'helpers/setup'
 #                   permanently, which is a record rather than a restatement.
 #   docs/TRACKER.md — the open-work register, which cites the release an item
 #                   shipped in ("shipped in v59.4.2").
-#   docs/zArchive/ — archived point-in-time documents.
+#   zArchive/ — archived point-in-time documents.
 #   .claude/agents/ — authoring instructions that cite the specific past release
 #                   a measurement was taken on, alongside its commit sha. Same
 #                   category as TRACKER.md, and the discriminator is testable: a
@@ -53,7 +53,7 @@ load 'helpers/setup'
 # controls, which is what made test 3 unpassable (§6's duplicated derivation).
 version_scan_pathspec() {
     printf '%s\n' ':!VERSION' ':!CHANGELOG.md' ':!docs/TRACKER.md' \
-        ':!docs/zArchive' ':!.claude/agents'
+        ':!zArchive' ':!.claude/agents'
 }
 
 version_scan() {

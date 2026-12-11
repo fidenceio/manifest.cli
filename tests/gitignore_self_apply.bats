@@ -13,7 +13,7 @@
 # superset of the whole template: the template is a kitchen-sink for arbitrary
 # project types (Python, Java, Terraform, yarn), and 120 of its 184 advised rules
 # are absent here — most of them irrelevant to a bash project. Two divergences
-# are deliberate: this repo TRACKS docs/zArchive/ (24 files) where the template
+# are deliberate: this repo TRACKS its archive (zArchive/docs/ since §142) where the template
 # ignores it, and it omits "!.claude/settings.json" on purpose (see .gitignore
 # and the self-application item in docs/TRACKER.md). What must hold is narrower
 # and actually principled: the patterns describing MANIFEST'S OWN machine-local
@@ -122,31 +122,31 @@ manifest_section_patterns() {
 }
 
 @test "gitignore: the upgrade path leaves THIS repo's tracked archive tracked (TRACKER §1(b))" {
-    # This repository tracks docs/zArchive/ on purpose, and the template
+    # This repository tracks zArchive/docs/ on purpose, and the template
     # advises `zArchive/`. Run the real upgrade on a copy of the real file, in
     # a repository that tracks a file where this one does, and ask git whether
     # a new file beside it is still visible.
     # Presence control on the premise: the archive really is tracked here.
     local tracked_here
-    tracked_here="$(git -C "$TEST_REPO_ROOT" ls-files docs/zArchive)"
+    tracked_here="$(git -C "$TEST_REPO_ROOT" ls-files zArchive/docs)"
     [ -n "$tracked_here" ]
 
-    mkdir -p "$SCRATCH/copy/docs/zArchive"
+    mkdir -p "$SCRATCH/copy/zArchive/docs"
     cp "$TEST_REPO_ROOT/.gitignore" "$SCRATCH/copy/.gitignore"
     cd "$SCRATCH/copy"
     git init -q .
     git config user.email "test@example.com"
     git config user.name "Test"
     git config core.excludesFile /dev/null
-    echo "kept" > docs/zArchive/old.md
-    git add .gitignore docs/zArchive/old.md
+    echo "kept" > zArchive/docs/old.md
+    git add .gitignore zArchive/docs/old.md
     git commit -q -m "as this repo is"
 
     run manifest_gitignore_upgrade "$SCRATCH/copy/.gitignore"
     [ "$status" -eq 0 ]
     refute grep -qx 'zArchive/' "$SCRATCH/copy/.gitignore"
-    echo "new" > docs/zArchive/new.md
-    run git check-ignore -q docs/zArchive/new.md
+    echo "new" > zArchive/docs/new.md
+    run git check-ignore -q zArchive/docs/new.md
     [ "$status" -ne 0 ]
     # Control: the upgrade did append something, so the skip is a decision.
     grep -q 'Added by Manifest: advised rules' "$SCRATCH/copy/.gitignore"

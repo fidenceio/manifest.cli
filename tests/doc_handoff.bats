@@ -45,9 +45,10 @@ pause_verdict() { # $1 policy, $2 driver
 
 # --- policy ----------------------------------------------------------------
 
-@test "the policy normalizes off/auto/always and defaults to off" {
+@test "the policy normalizes off/sweep/auto/always and defaults to sweep (§143(b))" {
     unset MANIFEST_CLI_DOCS_HANDOFF
-    [ "$(manifest_handoff_policy)" = "off" ]
+    [ "$(manifest_handoff_policy)" = "sweep" ]
+    [ "$(MANIFEST_CLI_DOCS_HANDOFF=off manifest_handoff_policy)" = "off" ]
     [ "$(MANIFEST_CLI_DOCS_HANDOFF=AUTO manifest_handoff_policy)" = "auto" ]
     [ "$(MANIFEST_CLI_DOCS_HANDOFF=always manifest_handoff_policy)" = "always" ]
 }
@@ -58,7 +59,7 @@ pause_verdict() { # $1 policy, $2 driver
         log_error() { echo "ERR: $*"; }
         manifest_handoff_policy'
     [ "$status" -eq 2 ]
-    [[ "$output" == *"Expected: off, auto, always"* ]]
+    [[ "$output" == *"Expected: off, sweep, auto, always"* ]]
 }
 
 @test "the pause matrix: policy x driver" {
@@ -69,6 +70,66 @@ pause_verdict() { # $1 policy, $2 driver
     [ "$(pause_verdict auto none)" = "run" ]
     [ "$(pause_verdict always none)" = "pause" ]
     [ "$(pause_verdict always ci)" = "pause" ]
+}
+
+@test "sweep: a first ship's auto-commit of the files manifest init wrote does not pause; a later edit to one does (§143(b))" {
+    # No tag yet: init wrote these and left them uncommitted
+    # (manifest_repo_scaffold_is_complete), so the first ship sweeps them up.
+    mkdir -p scripts
+    for f in VERSION README.md scripts/run-tests.sh .env.example CHANGELOG.md .gitignore robots.txt ai.txt; do
+        echo "scaffold" > "$f"
+    done
+    git add -A && git commit -q -m "Auto-commit before Manifest process (8 files)"
+    [ "$(pause_verdict sweep none)" = "run" ]
+    # Changing one of them is somebody's work, even before the first tag.
+    echo "## Usage" >> README.md
+    git add -A && git commit -q -m "Auto-commit before Manifest process (1 file)"
+    [ "$(pause_verdict sweep none)" = "pause" ]
+}
+
+@test "sweep pauses only when the release swept up work, and never in CI (§143(b))" {
+    git commit -q --allow-empty -m "first"
+    git tag v1.0.0
+    git commit -q --allow-empty -m "fix: a change somebody described"
+    [ "$(pause_verdict sweep none)" = "run" ]
+    [ "$(pause_verdict sweep claude-code)" = "run" ]
+    # Files Manifest itself creates on a first ship are not anybody's work.
+    printf '# Changelog\n' > CHANGELOG.md; printf '.env\n' > .gitignore
+    git add -A && git commit -q -m "Auto-commit before Manifest process (2 files)"
+    [ "$(pause_verdict sweep none)" = "run" ]
+    echo "work" > app.sh
+    git add -A && git commit -q -m "Auto-commit before Manifest process (1 file)"
+    [ "$(pause_verdict sweep none)" = "pause" ]
+    [ "$(pause_verdict sweep claude-code)" = "pause" ]
+    [ "$(pause_verdict sweep ci)" = "run" ]
+    [ "$(pause_verdict off none)" = "run" ]
+    # A sweep in an earlier, already-tagged release does not count.
+    git tag v1.0.1
+    [ "$(pause_verdict sweep none)" = "run" ]
+}
+
+@test "the draft for swept-up work names each file and what in it changed (§143(b))" {
+    load_modules "git/manifest-git-changes.sh"
+    mkdir -p lib docs
+    printf 'alpha() {\n  echo 1\n}\n\nbeta() {\n  echo 2\n}\n' > lib/tool.sh
+    printf '# Guide\n' > docs/GUIDE.md
+    git add -A && git commit -q -m "first"
+    printf 'old\n' > lib/gone.sh; printf 'same\n' > lib/before.sh
+    git add -A && git commit -q -m "second"
+    printf 'alpha() {\n  echo 1\n}\n\nbeta() {\n  echo 3\n}\n' > lib/tool.sh
+    printf '# Guide\n\n## Installing on Linux\n' > docs/GUIDE.md
+    printf 'x\n' > lib/new.sh
+    git rm -q lib/gone.sh
+    git mv lib/before.sh lib/after.sh
+    git add -A && git commit -q -m "Auto-commit before Manifest process (5 files)"
+    run _manifest_git_changes_auto_commit_bullets HEAD
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'- Change `lib/tool.sh` (beta'* ]]
+    [[ "$output" == *'- Change `docs/GUIDE.md` (Installing on Linux)'* ]]
+    [[ "$output" == *'- Add `lib/new.sh`'* ]]
+    [[ "$output" == *'- Remove `lib/gone.sh`'* ]]
+    [[ "$output" == *'- Rename `lib/before.sh → lib/after.sh`'* ]]
+    [[ "$output" != *"before release"* ]]
 }
 
 @test "a fleet member never pauses, whatever the policy says" {
@@ -253,7 +314,7 @@ seed_verify() { # $1 = changelog body after the heading
             echo "placeholder in $f: $hit" >&2
             offenders=$((offenders + 1))
         fi
-    done < <(git -C "$TEST_REPO_ROOT" ls-files -- '*.md' | grep -v 'docs/zArchive/')
+    done < <(git -C "$TEST_REPO_ROOT" ls-files -- '*.md' | grep -v '^zArchive/')
     [ "$offenders" -eq 0 ]
 }
 
@@ -331,6 +392,26 @@ seed_verify() { # $1 = changelog body after the heading
         manifest_handoff_disclose "manifest ship repo patch -y"'
     [ "$status" -eq 0 ]
     [ -z "$output" ]
+}
+
+@test "sweep: the disclosure states the condition, and in CI says it will not pause (§143(b))" {
+    disclose_as() {
+        env MANIFEST_CLI_DOCS_HANDOFF=sweep MANIFEST_CLI_DRIVER="$1" \
+            MANIFEST_CLI_DRIVER_ANCESTRY_MAX_HOPS=0 MANIFEST_CLI_PROJECT_ROOT="$SCRATCH" bash -c '
+            source "'"$TEST_REPO_ROOT"'/modules/system/manifest-driver.sh"
+            source "'"$TEST_REPO_ROOT"'/modules/docs/manifest-handoff.sh"
+            log_error() { :; }
+            manifest_handoff_disclose "manifest ship repo patch -y"'
+    }
+    git commit -q --allow-empty -m "first"
+    git tag v1.0.0
+    run disclose_as none
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PAUSES before the release commit if it sweeps up uncommitted work"* ]]
+    run disclose_as ci
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"if it sweeps up"* ]]
+    [[ "$output" == *"off for this run"* ]]
 }
 
 @test "the disclosure names the policy, the driver and the exit code when it will pause" {

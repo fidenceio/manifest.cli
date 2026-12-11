@@ -20,6 +20,58 @@ ensure_zarchive_dir() {
     fi
 }
 
+# One archive root (TRACKER §142): move everything in an existing docs/zArchive/
+# into <files.archive_dir>/docs/. Tracked entries move with `git mv` so their
+# history follows; untracked ones with mv. A name already present at the
+# destination is never overwritten: it stays where it is and is named. A second
+# run finds nothing to move. A project whose docs.archive_folder names a folder
+# of its own keeps it.
+#   $1 project root   $2 plan | apply (default apply)
+# Prints one line per entry. Returns 1 when any entry was left because of a
+# name collision, 0 otherwise.
+manifest_docs_archive_migrate() {
+    local root="${1:-$MANIFEST_CLI_PROJECT_ROOT}" mode="${2:-apply}"
+    local legacy_rel legacy dest_rel dest
+    legacy_rel="$(manifest_docs_archive_folder_legacy)"
+    legacy="$root/$legacy_rel"
+    [[ -d "$legacy" && ! -L "$legacy" ]] || return 0
+    if manifest_docs_archive_folder_is_custom; then
+        echo "   $legacy_rel/ left in place: docs.archive_folder is set to '${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER}'."
+        return 0
+    fi
+    dest_rel="$(manifest_docs_archive_folder_rel)"
+    dest="$root/$dest_rel"
+
+    local entry name rel collided=0 moved=0
+    while IFS= read -r entry; do
+        [[ -n "$entry" ]] || continue
+        name="${entry##*/}"
+        rel="$legacy_rel/$name"
+        if [[ -e "$dest/$name" || -L "$dest/$name" ]]; then
+            echo "   kept: $rel — $dest_rel/$name already exists; the archive is never overwritten. Compare the two, then rename or remove one."
+            collided=1
+            continue
+        fi
+        if [[ "$mode" == "plan" ]]; then
+            echo "   move: $rel → $dest_rel/$name"
+            continue
+        fi
+        mkdir -p "$dest" || return 1
+        if [[ -n "$(git -C "$root" ls-files -- "$rel" 2>/dev/null | head -1)" ]]; then
+            git -C "$root" mv -- "$rel" "$dest_rel/$name" || { echo "   failed: $rel"; collided=1; continue; }
+        else
+            mv -- "$entry" "$dest/$name" || { echo "   failed: $rel"; collided=1; continue; }
+        fi
+        echo "   moved: $rel → $dest_rel/$name"
+        moved=$((moved + 1))
+    done < <(find "$legacy" -mindepth 1 -maxdepth 1 2>/dev/null | LC_ALL=C sort)
+
+    if [[ "$mode" != "plan" ]]; then
+        rmdir "$legacy" 2>/dev/null || true
+    fi
+    return "$collided"
+}
+
 
 # ---------------------------------------------------------------------------
 # Temporary-file sweep (TRACKER §3)
@@ -471,6 +523,16 @@ _manifest_cleanup_collect_repo() {
     local root="$1"
     local rc=0
     manifest_cleanup_retired_to_summary "$root" || rc=1
+    # §142: an existing docs/zArchive/ to move into the archive root.
+    local _mig_line
+    while IFS= read -r _mig_line; do
+        [[ -n "$_mig_line" ]] || continue
+        case "$_mig_line" in
+            *"move: "*) manifest_execution_summary_add update "archive" "${_mig_line#*move: }" ;;
+            *"kept: "*) manifest_execution_summary_add manual "archive" "${_mig_line#*kept: }" ;;
+            *)          manifest_execution_summary_note "archive" "${_mig_line#   }" ;;
+        esac
+    done < <( MANIFEST_CLI_PROJECT_ROOT="$root"; manifest_docs_archive_migrate "$root" plan || true )
     ( MANIFEST_CLI_PROJECT_ROOT="$root"; cleanup_temp_files summary ) || true
     if declare -F manifest_worktree_report >/dev/null 2>&1; then
         manifest_worktree_report "$root" || true
@@ -481,6 +543,7 @@ _manifest_cleanup_collect_repo() {
 # Apply every repo-scope action.
 _manifest_cleanup_apply_repo() {
     local root="$1"
+    ( MANIFEST_CLI_PROJECT_ROOT="$root"; manifest_docs_archive_migrate "$root" apply ) || true
     manifest_cleanup_retired_apply "$root"
     ( MANIFEST_CLI_PROJECT_ROOT="$root"; cleanup_temp_files apply ) || true
     if declare -F manifest_worktree_prune >/dev/null 2>&1; then
@@ -719,6 +782,11 @@ cleanup_empty_dirs() {
     local zarchive_real=""
     zarchive_real="$(_manifest_cleanup_realdir "$(MANIFEST_CLI_PROJECT_ROOT="$root" get_zarchive_dir)" 2>/dev/null)" || zarchive_real=""
     [[ -n "$zarchive_real" ]] && keep_out+=("$zarchive_real")
+    # A docs/zArchive/ not yet moved to the archive root (§142) is still an
+    # archive until it is.
+    local legacy_real=""
+    legacy_real="$(_manifest_cleanup_realdir "$root/$(manifest_docs_archive_folder_legacy)" 2>/dev/null)" || legacy_real=""
+    [[ -n "$legacy_real" ]] && keep_out+=("$legacy_real")
 
     # Collected first, then walked in reverse. `find` lists a directory before
     # its children, so the reverse order reaches children first and a directory
@@ -826,13 +894,13 @@ validate_repository() {
 # generator interpolates the live VERSION verbatim — is still archivable.
 _MANIFEST_ARCHIVABLE_REGEX='^SECURITY_ANALYSIS_REPORT_v'"${_MANIFEST_CLI_VERSION_ERE}"'(_[0-9]+T[0-9]+Z)?\.md$'
 
-# Note: docs/zArchive/ is a read-only "memory" — files enter by move only,
+# Note: the documentation archive (zArchive/docs/) is a read-only "memory" — files enter by move only,
 # and nothing is ever created or modified inside it. There is deliberately no
 # INDEX.md regeneration and no per-major v<major>/ routing here: a sweep moves
-# a file flat into docs/zArchive/ and stops. Legacy v<major>/ folders from
+# a file flat into the archive and stops. Legacy v<major>/ folders from
 # before this rule stay where they are; new moves go flat.
 
-# Append a sweep entry to docs/zArchive/.archive-log.md so each archive
+# Append a sweep entry to the archive's .archive-log.md so each archive
 # action is auditable. Args:
 #   $1 = version that triggered the sweep
 #   $2 = full UTC timestamp string ("YYYY-MM-DD HH:MM:SS UTC")
@@ -900,6 +968,17 @@ main_cleanup() {
 
     cd "$MANIFEST_CLI_PROJECT_ROOT"
 
+    # One archive root (§142): an existing docs/zArchive/ moves first, so this
+    # release's own archiving lands beside it. A name collision is reported and
+    # left; it never fails the ship.
+    local _migration
+    _migration="$(manifest_docs_archive_migrate "$MANIFEST_CLI_PROJECT_ROOT" apply)" || \
+        log_warning "Some of $(manifest_docs_archive_folder_legacy)/ was left in place; see the lines below."
+    if [[ -n "$_migration" ]]; then
+        log_info "Moving $(manifest_docs_archive_folder_legacy)/ into $(manifest_docs_archive_folder_rel)/ (one archive root):"
+        printf '%s\n' "$_migration"
+    fi
+
     local zarchive_dir
     zarchive_dir="$(get_zarchive_dir)"
 
@@ -920,7 +999,7 @@ main_cleanup() {
                 continue
             fi
 
-            # Files land flat in docs/zArchive/ — no per-major v<major>/
+            # Files land flat in the documentation archive — no per-major v<major>/
             # routing — so the sweep only ever moves, never creates.
             local dest="${zarchive_dir}/${filename}"
 
@@ -949,7 +1028,7 @@ main_cleanup() {
             # Created only now, when there is something to put in it. It used
             # to be created on every run and removed again by the directory
             # sweep; that sweep leaves the archive alone now, so an unconditional
-            # mkdir would leave an empty docs/zArchive/ in every repository.
+            # mkdir would leave an empty archive folder in every repository.
             ensure_zarchive_dir
             if mv "$f" "$dest" 2>/dev/null; then
                 log_success "Moved: ${filename} → zArchive/"

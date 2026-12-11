@@ -118,11 +118,62 @@ manifest_git_changes_bullets_for_files() {
     fi
 }
 
+# A draft of what one file's change did, read from the commit's diff (§143(b)).
+# Code: the functions or sections its hunks touched, from git's hunk headers.
+# Markdown: the headings it added. Prints a comma-separated list, or nothing.
+_manifest_git_changes_draft_detail() {
+    local commit="$1" path="$2" names=""
+    case "$path" in
+        *.md|*.markdown)
+            names="$(git show --format= -U0 "$commit" -- "$path" 2>/dev/null \
+                | awk '/^\+#+[[:space:]]/ { sub(/^\+#+[[:space:]]+/, ""); if (length($0) > 60) $0 = substr($0, 1, 57) "..."; print }' | head -2)"
+            ;;
+        *)
+            names="$(git show --format= -U0 "$commit" -- "$path" 2>/dev/null \
+                | awk '/^@@/ { sub(/^@@[^@]*@@[[:space:]]*/, ""); if ($0 != "") print }' \
+                | sed -E 's/^(function[[:space:]]+|def[[:space:]]+|func[[:space:]]+|(pub[[:space:]]+)?fn[[:space:]]+|class[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.:]*).*/\3/' \
+                | awk 'NF && !seen[$0]++ && $0 !~ /^[A-Z0-9_]+$/ && $0 !~ /:$/ && $0 !~ /^(load|setup|teardown|complete|while|for|case|source|export|local|if|then|else|fi|do|done|echo|return|usage|main)$/' | head -3)"
+            ;;
+    esac
+    [[ -n "$names" ]] && printf '%s' "$names" | paste -sd ',' - | sed 's/,/, /g'
+    return 0
+}
+
+# Draft changelog bullets for a commit Manifest made by sweeping up work
+# (§143(b)): one bullet per file, saying whether it was added, changed,
+# removed or renamed, and what in it, read from the diff. A draft: the
+# documentation handoff pauses the ship so the person or agent running it can
+# confirm or rewrite it. Past 12 files the rest are counted, not listed.
 _manifest_git_changes_auto_commit_bullets() {
     local commit="$1"
-    local files
-    files="$(_manifest_git_changes_file_list_for_commit "$commit")"
-    manifest_git_changes_bullets_for_files "$files"
+    local status path rest verb detail n=0 more=0
+    while IFS=$'\t' read -r status path rest; do
+        [[ -n "$status" && -n "$path" ]] || continue
+        n=$((n + 1))
+        if [[ "$n" -gt 12 ]]; then more=$((more + 1)); continue; fi
+        case "$status" in
+            A*) verb="Add" ;;
+            D*) verb="Remove" ;;
+            R*) verb="Rename"; path="$path → $rest" ;;
+            *)  verb="Change" ;;
+        esac
+        detail=""
+        case "$status" in
+            D*|R*) ;;
+            *) detail="$(_manifest_git_changes_draft_detail "$commit" "$path")" ;;
+        esac
+        if [[ -n "$detail" ]]; then
+            printf -- '- %s `%s` (%s)\n' "$verb" "$path" "$detail"
+        else
+            printf -- '- %s `%s`\n' "$verb" "$path"
+        fi
+    done < <(git show --format= --name-status -M "$commit" 2>/dev/null)
+    if [[ "$more" -gt 0 ]]; then
+        printf -- '- …and %s more file(s)\n' "$more"
+    fi
+    if [[ "$n" -eq 0 ]]; then
+        manifest_git_changes_bullets_for_files "$(_manifest_git_changes_file_list_for_commit "$commit")"
+    fi
 }
 
 # Get git changes since last tag

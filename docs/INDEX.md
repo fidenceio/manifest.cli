@@ -60,4 +60,4 @@ explain the one rule that shapes everything else: nothing changes until you pass
 | [Shell completions](../completions/README.md) | Installing tab-completion for Bash, zsh, and fish |
 | [Git hooks](../.git-hooks/README.md) | The pre-commit hook. It is versioned in the repository, but each clone must enable it |
 | [Security notes](SECURITY_ANALYSIS_REPORT.md) | A hand-maintained account of Manifest's security controls, with the known gaps stated beside each one |
-| [Archive](zArchive/INDEX.md) | Superseded docs, reports, and trackers |
+| [Archive](../zArchive/docs/INDEX.md) | Superseded docs, reports, and trackers |

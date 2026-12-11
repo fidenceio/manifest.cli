@@ -113,6 +113,27 @@ run_cli_in() {
     refute grep -q "Programs this run may execute" <<<"$output"
 }
 
+@test "ship repo preview shows the one-time move of docs/zArchive into zArchive/docs, and moves nothing (§142)" {
+    local repo; repo="$(mk_repo)"
+    mkdir -p "$repo/docs/zArchive/v1"
+    echo "old" > "$repo/docs/zArchive/v1/OLD.md"
+    git -C "$repo" add -A && git -C "$repo" commit -q -m "archive"
+
+    run_cli_in "$repo" ship repo patch
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"docs/zArchive/: move into zArchive/docs/"* ]]
+    [[ "$output" == *"docs/zArchive/v1"* ]]
+    [ -f "$repo/docs/zArchive/v1/OLD.md" ]
+    [ ! -e "$repo/zArchive" ]
+}
+
+@test "CONTROL: ship repo preview with no docs/zArchive says nothing about moving one (§142)" {
+    local repo; repo="$(mk_repo)"
+    run_cli_in "$repo" ship repo patch
+    [ "$status" -eq 0 ]
+    refute grep -q "move into" <<<"$output"
+}
+
 @test "ship repo --explain shows the static recipe and points at the preview for config-named programs" {
     # The tracker's lead: --explain loads config with the project-local layer
     # excluded, so it could disclose a different set than the preview. Resolved

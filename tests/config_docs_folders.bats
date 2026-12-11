@@ -19,14 +19,14 @@ teardown() {
     rm -rf "$SCRATCH"
 }
 
-@test "config: docs folders default to <root>/docs and <root>/docs/zArchive" {
+@test "config: docs folders default to <root>/docs and <root>/zArchive/docs" {
     set_default_configuration
     run get_docs_folder "/proj/root"
     [ "$status" -eq 0 ]
     [ "$output" = "/proj/root/docs" ]
     run get_docs_archive_folder "/proj/root"
     [ "$status" -eq 0 ]
-    [ "$output" = "/proj/root/docs/zArchive" ]
+    [ "$output" = "/proj/root/zArchive/docs" ]
 }
 
 @test "config: configured docs folders are honored over the defaults" {
@@ -45,11 +45,11 @@ teardown() {
     run get_docs_folder
     [ "$output" = "/opt/projx/docs" ]
     run get_docs_archive_folder
-    [ "$output" = "/opt/projx/docs/zArchive" ]
+    [ "$output" = "/opt/projx/zArchive/docs" ]
 
     export MANIFEST_CLI_PROJECT_ROOT=""
     run get_docs_folder
     [ "$output" = "./docs" ]
     run get_docs_archive_folder
-    [ "$output" = "./docs/zArchive" ]
+    [ "$output" = "./zArchive/docs" ]
 }

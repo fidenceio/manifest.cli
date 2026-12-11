@@ -132,6 +132,15 @@ release:
   # The clock advances only on a real pass — a stamp-only skip never bumps it.
   gate_freshness_days: 30
 
+  # gate_grace_within — the grace period after a ship. When the last full gate
+  # passed within this window, on this operating system, and its release was
+  # tagged, the next ship's gate runs only the tests for what changed since that
+  # tag (./scripts/run-tests.sh --changed). Anything the change map cannot place
+  # still runs the full suite. Only the auto-detected ./scripts/run-tests.sh
+  # gate at the full tier narrows; a gate_command is never altered.
+  # Values: 30m, 1h, 90s, or "off".
+  gate_grace_within: "60m"
+
   # gate_host_writes — the scaffolded scripts/run-tests.sh runs its checks in a
   # container against a READ-ONLY mount of this checkout, copied inside, so no
   # cache, build output or volume mount point is ever created on your machine.
@@ -184,7 +193,10 @@ git:
 # -----------------------------------------------------------------------------
 docs:
   folder: "docs"
-  archive_folder: "docs/zArchive"
+  # archive_folder: superseded documentation. Empty (the default) means
+  # <files.archive_dir>/docs, i.e. zArchive/docs. An existing docs/zArchive/
+  # is moved there by the next ship or `manifest cleanup`.
+  archive_folder: ""
   retain: "10 versions"       # How much archive history to keep. Active docs/
                               # always holds exactly the current version; the
                               # previous version moves to archive on every ship.
@@ -250,10 +262,13 @@ docs:
   # Safe to COMMIT, unlike the two `command` keys above: it names no program to
   # run. Detection only decides whether `auto` applies; it never selects
   # anything to execute, and it never pauses CI.
-  #   off    (default) never pause
+  #   off    never pause
+  #   sweep  (default) pause only when the release swept up uncommitted work:
+  #          Manifest drafts its release notes from the diff and you confirm or
+  #          edit them. Never in CI.
   #   auto   pause when an AI agent is driving, never in CI
   #   always pause on every apply, whoever is driving
-  handoff: "off"
+  handoff: "sweep"
 
 # -----------------------------------------------------------------------------
 # Trusted Timestamps (HTTPS)

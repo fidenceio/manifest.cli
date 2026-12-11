@@ -442,7 +442,17 @@ manifest_ship_preview_plan() {
     fi
     echo "  - README.md and docs/INDEX.md: refresh displayed current-version metadata when needed"
     echo "  - docs/: regenerate release documentation and command/reference indexes"
-    echo "  - docs/zArchive/: archive superseded release/changelog artifacts according to docs.retain"
+    echo "  - $(manifest_docs_archive_folder_rel 2>/dev/null || echo zArchive/docs)/: archive superseded release/changelog artifacts according to docs.retain"
+    # The one-time move to one archive root (§142) runs in this ship's cleanup;
+    # the same function plans it here, so preview and apply cannot disagree.
+    if declare -F manifest_docs_archive_migrate >/dev/null 2>&1; then
+        local _archive_moves
+        _archive_moves="$(manifest_docs_archive_migrate "$repo_root" plan 2>/dev/null || true)"
+        if [ -n "$_archive_moves" ]; then
+            echo "  - $(manifest_docs_archive_folder_legacy)/: move into $(manifest_docs_archive_folder_rel)/ (one archive root):"
+            printf '%s\n' "$_archive_moves" | sed 's/^ */      /'
+        fi
+    fi
     echo "  - Documentation review: inspect changed source/docs before release commits"
     if [ -n "$_ho_pending" ]; then
         echo "  - Documentation handoff: verify the edits for $next_version, then commit (brief: $(printf '%s' "$_ho_pending" | cut -f4))"

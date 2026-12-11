@@ -18,6 +18,12 @@ unset MANIFEST_CLI_AUTO_CONFIRM
 # release_gate.bats unsets this in its setup() so the default stays covered.
 export MANIFEST_CLI_RELEASE_GATE=none
 
+# The documentation handoff's default, sweep (§143(b)), pauses a ship that
+# sweeps up uncommitted work, and most ship tests ship exactly such a fixture to
+# assert something else. Off here, as the gate is above; doc_handoff.bats and
+# ship_doc_handoff.bats unset or set it, so the default stays covered.
+export MANIFEST_CLI_DOCS_HANDOFF=off
+
 # The hermetic-gate export above is present when a test's setup() sources
 # manifest-config.sh, so the module's source-time snapshot records it as a
 # process-start env override — the same highest-precedence layer a real

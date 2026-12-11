@@ -12,7 +12,54 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Uninstall keeps your configuration and state — the newest change; its release is the first CHANGELOG entry that mentions `uninstall --purge`
+## One archive root, a grace period after a ship, and release notes that describe the release — the newest change; its release is the first CHANGELOG entry that mentions `zArchive/docs`
+
+**Old documentation now lives in `zArchive/docs/`, not `docs/zArchive/`.** `docs/` holds
+current documentation only, and every retired file is under one root, `zArchive/`
+(`files.archive_dir`). If your project has a `docs/zArchive/`, your next `manifest ship`
+moves its contents into `zArchive/docs/`, and `manifest cleanup` shows the move first.
+Tracked files move with `git mv`, so their history follows them. A name that already exists in
+`zArchive/docs/` is never overwritten: that entry stays where it is and is named, so you
+can compare the two. **Who is affected:** projects with a `docs/zArchive/`. **What to do:**
+nothing, unless you set `docs.archive_folder` yourself. A folder of your own is kept
+and never moved. The old default value, `docs/zArchive`, which the installer wrote into your
+configuration, now means `zArchive/docs`.
+
+**The release gate has a grace period.** When the last ship's full test run passed
+within `release.gate_grace_within` (default `60m`), on the same operating system, and
+HEAD's latest tag is still that ship's own tag, the next ship's gate runs only the tests
+for what changed since that tag, uncommitted and untracked files included. Anything the
+change map cannot place still runs the full suite, and a narrowed ship does not start a
+new window. Set `release.gate_grace_within: off` to always run everything. **Who is
+affected:** only projects whose auto-detected `scripts/run-tests.sh` implements
+`--changed` (its source has a case arm for it); the gate passes that flag to no other
+runner, and a `release.gate_command` of your own is never narrowed. The runner
+`manifest init` writes does not implement it, so those projects run in full as before.
+If you add `--changed` to your own runner, it receives the changed paths, one per line,
+in `MANIFEST_CLI_TEST_CHANGED_PATHS`.
+
+**The release's documentation review covers the release.** It used to look only at
+the version commit's own files, `VERSION` and `CHANGELOG.md`, so it always reported
+low impact. It now reviews every file changed since the previous tag.
+
+**A ship that sweeps up uncommitted work now pauses so you can confirm its release
+notes.** Work committed by `manifest ship` itself ("Auto-commit before Manifest
+process") has no message anyone wrote, so its CHANGELOG bullets used to read "Update 7
+files before release". Manifest now drafts them from the diff: each file, whether it
+was added, changed, removed or renamed, and the functions or headings it touched. Then
+it stops before the release commit with exit 4 and a brief. Re-run the same command to
+accept the draft, or edit `CHANGELOG.md` first. **Who is affected:** anyone who ships with
+uncommitted changes, including scripts that run `manifest ship … -y` on a dirty tree:
+they now exit 4 the first time. CI never pauses, and neither does a ship whose only swept
+files are ones Manifest created itself. **What to do:** commit your work with a real message
+before shipping, which is the best fix, or re-run after the pause. `docs.handoff: off` restores
+the old behaviour. The new default is `docs.handoff: sweep`. For a script: by exit 4 the
+auto-commit, the sync and the version bump have already happened, but no release
+commit, tag or push. Treat 4 as "run the same command again", with the same increment;
+that run re-runs the gate, then verifies and commits. Set `MANIFEST_CLI_DOCS_HANDOFF=off`
+in the script's environment to never pause.
+
+## Uninstall keeps your configuration and state — its release is the first CHANGELOG entry that mentions `uninstall --purge`
 
 **What changed.** `manifest uninstall`, the uninstall phase of `manifest reinstall`, and
 `./uninstall-cli.sh` used to remove all of `~/.manifest-cli`. That folder holds the

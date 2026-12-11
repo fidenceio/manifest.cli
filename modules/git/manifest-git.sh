@@ -1017,7 +1017,7 @@ commit_changes() {
         fi
     fi
 
-    if ! manifest_smart_documentation_review "$message"; then
+    if ! manifest_smart_documentation_review "$message" "$scope"; then
         echo "❌ Documentation review failed"
         return 1
     fi

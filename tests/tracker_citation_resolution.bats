@@ -26,7 +26,7 @@
 #      never grepped from the section. The section deliberately carries a
 #      `§999` row (the fabricated control) and a foreign `CODEX_AUDIT_13Aug2026.md §0` row,
 #      so a section-grep makes the control below pass vacuously — it did.
-#   2. `docs/zArchive/**` is out of scope permanently (standing instruction,
+#   2. `zArchive/**` is out of scope permanently (standing instruction,
 #      2026-08-26) and `CHANGELOG.md` is append-only history that §20
 #      deliberately leaves unrepaired.
 #   3. Never `comm` or `sort -t'§'` on `§`-prefixed keys. Multibyte collation
@@ -139,7 +139,7 @@ SELF_PATH='tests/tracker_citation_resolution.bats'
 
 cited_lines() {
     git -C "$TEST_REPO_ROOT" grep -n -E '§[0-9]' -- \
-        ":!$TRACKER" ':!docs/zArchive' ':!CHANGELOG.md' ":!$SELF_PATH"
+        ":!$TRACKER" ':!zArchive' ':!CHANGELOG.md' ":!$SELF_PATH"
 }
 
 @test "tracker citations: every §-citation outside the tracker resolves" {
@@ -245,12 +245,12 @@ cited_lines() {
     # path. Anchored on the `path:` prefix of `git grep -n` output, not on the
     # bare filename — docs/TRACKER.md cites this file by name, so an unanchored
     # count matches those mentions and fails for the wrong reason. It did.
-    run bash -c "cited_lines() { git -C '$TEST_REPO_ROOT' grep -n -E '§[0-9]' -- ':!$TRACKER' ':!docs/zArchive' ':!CHANGELOG.md' ':!$SELF_PATH'; }; cited_lines | grep -c \"^$SELF_PATH:\" || true"
+    run bash -c "cited_lines() { git -C '$TEST_REPO_ROOT' grep -n -E '§[0-9]' -- ':!$TRACKER' ':!zArchive' ':!CHANGELOG.md' ':!$SELF_PATH'; }; cited_lines | grep -c \"^$SELF_PATH:\" || true"
     [ "$output" -eq 0 ]
 
     # Control: without the exclusion the same anchored count is NON-zero, which
     # is what makes the assertion above meaningful rather than vacuous.
-    run bash -c "git -C '$TEST_REPO_ROOT' grep -n -E '§[0-9]' -- ':!$TRACKER' ':!docs/zArchive' ':!CHANGELOG.md' | grep -c \"^$SELF_PATH:\" || true"
+    run bash -c "git -C '$TEST_REPO_ROOT' grep -n -E '§[0-9]' -- ':!$TRACKER' ':!zArchive' ':!CHANGELOG.md' | grep -c \"^$SELF_PATH:\" || true"
     [ "$output" -gt 0 ]
 }
 

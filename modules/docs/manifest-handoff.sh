@@ -87,21 +87,21 @@ _manifest_handoff_strip_code() {
 # Policy
 # ---------------------------------------------------------------------------
 
-# Echo the normalized handoff policy. Defaults to `off` so upgrading changes
-# nothing: pausing a ship that used to complete is a behaviour change, and it
-# must be asked for. Rejects unknown values (return 2) exactly as
+# Echo the normalized handoff policy. Defaults to `sweep` (§143(b)): a ship
+# pauses only when it swept up uncommitted work whose notes Manifest could only
+# draft; MIGRATION.md announces that change of default. Rejects unknown values (return 2) exactly as
 # manifest_release_gate_policy does, so a typo cannot silently disable it.
 manifest_handoff_policy() {
     local norm
     if declare -F normalize_enum_value >/dev/null 2>&1; then
-        norm="$(normalize_enum_value "${MANIFEST_CLI_DOCS_HANDOFF:-off}")"
+        norm="$(normalize_enum_value "${MANIFEST_CLI_DOCS_HANDOFF:-sweep}")"
     else
-        norm="$(printf '%s' "${MANIFEST_CLI_DOCS_HANDOFF:-off}" | tr '[:upper:]' '[:lower:]')"
+        norm="$(printf '%s' "${MANIFEST_CLI_DOCS_HANDOFF:-sweep}" | tr '[:upper:]' '[:lower:]')"
     fi
     case "$norm" in
-        off|auto|always) printf '%s' "$norm" ;;
+        off|sweep|auto|always) printf '%s' "$norm" ;;
         *)
-            log_error "Invalid docs_handoff '${MANIFEST_CLI_DOCS_HANDOFF}'. Expected: off, auto, always."
+            log_error "Invalid docs_handoff '${MANIFEST_CLI_DOCS_HANDOFF}'. Expected: off, sweep, auto, always."
             return 2
             ;;
     esac
@@ -124,9 +124,57 @@ manifest_handoff_should_pause() {
     [[ "$policy" == "off" ]] && return 1
     [[ "${_MANIFEST_CLI_DELEGATED_APPLY_CONSENT:-}" == "1" ]] && return 1
     [[ "$policy" == "always" ]] && return 0
+    # sweep (the default, §143(b)): pause only when this release swept up
+    # uncommitted work, whose notes Manifest could only draft from the diff.
+    # Never in CI, as for auto: nobody there can confirm a draft.
+    if [[ "$policy" == "sweep" ]]; then
+        if declare -F detect_driver >/dev/null 2>&1; then
+            detect_driver
+            [[ "${MANIFEST_CLI_DRIVER:-}" == "ci" ]] && return 1
+        fi
+        manifest_handoff_release_swept
+        return
+    fi
     # auto
     declare -F manifest_driver_is_agent >/dev/null 2>&1 || return 1
     manifest_driver_is_agent
+}
+
+# True when the release being built contains a commit Manifest made by sweeping
+# up uncommitted work ("Auto-commit before Manifest process"): a commit whose
+# message nobody wrote, so its changelog bullets are only a draft (§143(b)).
+# The range is the previous release's tag to HEAD, read as get_git_changes
+# reads it.
+manifest_handoff_release_swept() {
+    local root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}" last_tag range
+    last_tag="$(git -C "$root" describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+    range="HEAD"
+    [[ -n "$last_tag" ]] && range="$last_tag..HEAD"
+    # Only a sweep of somebody's work counts. On a first ship Manifest creates
+    # the files a release needs and auto-commits them; there is nothing there
+    # for a person to describe, so those alone never pause.
+    # Before the first tag, `manifest init` has also written VERSION, README.md,
+    # scripts/run-tests.sh and .env.example (manifest_repo_scaffold_is_complete)
+    # without committing them; added as new files, they are Manifest's too.
+    local sha subject status file
+    while IFS=$'\t' read -r sha subject; do
+        case "$subject" in
+            "Auto-commit before Manifest process"*|"Auto-commit changes"*) ;;
+            *) continue ;;
+        esac
+        while IFS=$'\t' read -r status file; do
+            case "$file" in
+                ''|CHANGELOG.md|.gitignore|robots.txt|ai.txt) continue ;;
+            esac
+            if [[ -z "$last_tag" && "$status" == "A" ]]; then
+                case "$file" in
+                    VERSION|README.md|scripts/run-tests.sh|.env.example) continue ;;
+                esac
+            fi
+            return 0
+        done < <(git -C "$root" show --format= --name-status --no-renames "$sha" 2>/dev/null)
+    done < <(git -C "$root" log --format=$'%H\t%s' "$range" 2>/dev/null)
+    return 1
 }
 
 # The disclosure block. ONE renderer for preview and apply so the two cannot
@@ -159,6 +207,12 @@ manifest_handoff_disclose() {
         echo "Documentation handoff: this run PAUSES before the release commit"
     elif [[ "${_MANIFEST_CLI_DELEGATED_APPLY_CONSENT:-}" == "1" ]]; then
         echo "Documentation handoff: off for this run (fleet member; handoff is a per-repo ship feature)"
+    elif [[ "$policy" == "sweep" ]] && ! { declare -F detect_driver >/dev/null 2>&1 \
+            && { detect_driver; [[ "${MANIFEST_CLI_DRIVER:-}" == "ci" ]]; }; }; then
+        # Shown before the auto-commit exists, so it is said as a condition.
+        # Not in CI: should_pause never pauses there, so neither does this.
+        echo "Documentation handoff: this run PAUSES before the release commit if it sweeps up uncommitted work"
+        echo "   (Manifest drafts that work's release notes from the diff; you confirm or edit them, then re-run.)"
     else
         echo "Documentation handoff: off for this run (docs.handoff: $policy does not apply to this driver)"
     fi
@@ -233,14 +287,19 @@ manifest_handoff_clear() {
 manifest_handoff_stale_scan() {
     local project_root="${1:-${MANIFEST_CLI_PROJECT_ROOT:-$PWD}}"
     local previous_version="$2"
-    local archive="${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-docs/zArchive}"
+    # Every archive is skipped: the documentation archive, the archive root
+    # it sits in, and a docs/zArchive/ not yet moved (§142).
+    local archive archive_root legacy
+    archive="$(manifest_docs_archive_folder_rel)"
+    archive_root="${MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR:-zArchive}"; archive_root="${archive_root%/}"
+    legacy="$(manifest_docs_archive_folder_legacy)"
     local file
 
     while IFS= read -r file; do
         [[ -n "$file" ]] || continue
         [[ "$file" == "CHANGELOG.md" ]] && continue
         case "$file" in
-            "$archive"/*|*/"$archive"/*) continue ;;
+            "$archive"/*|*/"$archive"/*|"$archive_root"/*|"$legacy"/*) continue ;;
         esac
         [[ -f "$project_root/$file" ]] || continue
         # -F for the version (a literal with dots; a BRE would match any char
@@ -308,6 +367,14 @@ manifest_handoff_pause() {
         printf 'driver=%s\n' "$driver"
         printf 'created_at=%s\n' "$timestamp"
         printf 'brief=%s\n' "$brief"
+        # Why this run paused. "sweep": only because the release swept up
+        # uncommitted work, so the re-run accepts the drafted notes as they
+        # are (confirm) or as edited; R5 does not apply (§143(b)).
+        local _reason="policy"
+        if [[ "$(manifest_handoff_policy 2>/dev/null)" == "sweep" ]]; then
+            _reason="sweep"
+        fi
+        printf 'reason=%s\n' "$_reason"
     } > "$state" || return 1
 
     # Snapshot the skeleton section so the re-run can tell "written" from
@@ -327,10 +394,23 @@ manifest_handoff_pause() {
     local stale_count=0
     [[ -n "$stale" ]] && stale_count="$(printf '%s\n' "$stale" | grep -c . || true)"
 
+    local _swept=false
+    [[ "$(_manifest_handoff_state_get "$state" reason)" == "sweep" ]] && _swept=true
     {
         printf '# Documentation handoff for %s\n\n' "$version"
         printf 'Manifest paused this release so the documentation can be finished before the\n'
-        printf 'release commit is made. Nothing has been committed, tagged or pushed.\n\n'
+        if [[ "$_swept" == "true" ]]; then
+            printf 'release commit is made. Your uncommitted work WAS committed locally ("Auto-commit\n'
+            printf 'before Manifest process"); nothing has been tagged or pushed.\n\n'
+        else
+            printf 'release commit is made. Nothing has been committed, tagged or pushed.\n\n'
+        fi
+        if [[ "$_swept" == "true" ]]; then
+            printf '**Why it paused:** this release swept up uncommitted work into a commit nobody\n'
+            printf 'wrote a message for, so its CHANGELOG bullets are a draft Manifest read from the\n'
+            printf 'diff. Re-run to accept the draft as it is, or rewrite it first. (docs.handoff: off\n'
+            printf 'turns this pause off.)\n\n'
+        fi
         printf '## Release facts\n\n'
         printf -- '- Version: **%s** (previous: %s)\n' "$version" "${previous_version:-unknown}"
         printf -- '- Release date: **%s** (from the trusted timestamp %s)\n' "$release_date" "$timestamp"
@@ -353,7 +433,11 @@ manifest_handoff_pause() {
 
         printf '## Files changed\n\n'
         local changed
-        changed="$(git -C "$project_root" diff --name-only HEAD 2>/dev/null | head -n 60)"
+        # Against the previous tag, so work already committed in this release
+        # (a sweep's auto-commit included) is listed, not only what is pending.
+        local _since
+        _since="$(git -C "$project_root" describe --tags --abbrev=0 HEAD 2>/dev/null || echo HEAD)"
+        changed="$(git -C "$project_root" diff --name-only "$_since" 2>/dev/null | head -n 60)"
         if [[ -n "$changed" ]]; then
             printf '```\n%s\n```\n\n' "$changed"
         else
@@ -364,8 +448,13 @@ manifest_handoff_pause() {
         printf -- '- `VERSION` is already `%s`. Do not edit it.\n' "$version"
         printf -- '- `CHANGELOG.md` has a section headed exactly:\n\n'
         printf '      ## [%s] - %s\n\n' "$version" "$release_date"
-        printf -- '  Keep that heading verbatim, including the date. Rewrite the bullets under\n'
-        printf -- '  it to say what actually changed and why it matters to a reader.\n\n'
+        if [[ "$_swept" == "true" ]]; then
+            printf -- '  Keep that heading verbatim, including the date. Its bullets are a draft read\n'
+            printf -- '  from the diff: keep them, or rewrite them to say what changed and why.\n\n'
+        else
+            printf -- '  Keep that heading verbatim, including the date. Rewrite the bullets under\n'
+            printf -- '  it to say what actually changed and why it matters to a reader.\n\n'
+        fi
 
         printf '## Possibly stale documentation\n\n'
         if [[ -n "$stale" ]]; then
@@ -383,8 +472,13 @@ manifest_handoff_pause() {
         printf -- '- **R2** That section has at least one `- ` bullet.\n'
         printf -- '- **R3** No version placeholder remains in tracked markdown.\n'
         printf -- '- **R4** That section contains no assistant preamble ("As an AI", "Sure, here", ...).\n'
-        printf -- '- **R5** That section is no longer byte-identical to the skeleton below. Rewriting the\n'
-        printf -- '  bullets is the work being handed over; leaving them exactly as generated fails.\n\n'
+        if [[ "$_swept" == "true" ]]; then
+            printf -- '- **R5** does not apply to this pause: it was caused by a sweep, so the draft may\n'
+            printf -- '  be accepted exactly as generated.\n\n'
+        else
+            printf -- '- **R5** That section is no longer byte-identical to the skeleton below. Rewriting the\n'
+            printf -- '  bullets is the work being handed over; leaving them exactly as generated fails.\n\n'
+        fi
         printf 'Manifest-managed blocks in README.md / docs/INDEX.md are regenerated for you;\n'
         printf 'do not edit inside them.\n\n' 
 
@@ -496,8 +590,13 @@ manifest_handoff_verify() {
         # not cause. An absent or empty snapshot skips the rule: it means the
         # pause found no section to snapshot, and inventing a verdict from
         # absent input is the §6 defect this repo keeps paying for.
+        # A pause caused only by a sweep offered a draft to confirm or edit, so
+        # an unchanged draft is a confirmation there, not an omission (§143(b)).
         local skeleton="$dir/skeleton-section.md"
-        if [[ -s "$skeleton" ]]; then
+        if [[ "$(_manifest_handoff_state_get "$state" reason)" == "sweep" ]]; then
+            skeleton=""
+        fi
+        if [[ -n "$skeleton" && -s "$skeleton" ]]; then
             local snapshot
             snapshot="$(cat "$skeleton" 2>/dev/null)"
             if [[ "$section" == "$snapshot" ]]; then
@@ -507,12 +606,17 @@ manifest_handoff_verify() {
     fi
 
     # R3 — no placeholder left anywhere in tracked markdown.
-    local archive="${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-docs/zArchive}"
+    # Every archive is skipped: the documentation archive, the archive root
+    # it sits in, and a docs/zArchive/ not yet moved (§142).
+    local archive archive_root legacy
+    archive="$(manifest_docs_archive_folder_rel)"
+    archive_root="${MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR:-zArchive}"; archive_root="${archive_root%/}"
+    legacy="$(manifest_docs_archive_folder_legacy)"
     local file hit
     while IFS= read -r file; do
         [[ -n "$file" ]] || continue
         case "$file" in
-            "$archive"/*|*/"$archive"/*) continue ;;
+            "$archive"/*|*/"$archive"/*|"$archive_root"/*|"$legacy"/*) continue ;;
         esac
         [[ -f "$project_root/$file" ]] || continue
         hit="$(_manifest_handoff_strip_code "$project_root/$file" \

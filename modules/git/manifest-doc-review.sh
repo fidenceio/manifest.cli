@@ -58,7 +58,22 @@ _manifest_doc_review_report_path() {
 
 _manifest_doc_review_changed_files() {
     local project_root="${1:-$MANIFEST_CLI_PROJECT_ROOT}"
+    local scope="${2:-}"
     {
+        # A release commit's own pending files are only VERSION and the
+        # changelog, so reviewing them alone always reported "impact appears
+        # low" (§143(a)). For a release, review what the release contains:
+        # every file changed since the previous release's tag (read from HEAD,
+        # as get_git_changes does), or the whole history when there is none.
+        if [[ "$scope" == "release" ]]; then
+            local last_tag
+            last_tag="$(git -C "$project_root" describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+            if [[ -n "$last_tag" ]]; then
+                git -C "$project_root" diff --name-only "$last_tag" HEAD 2>/dev/null || true
+            else
+                git -C "$project_root" log --name-only --format= HEAD 2>/dev/null || true
+            fi
+        fi
         git -C "$project_root" diff --name-only 2>/dev/null || true
         git -C "$project_root" diff --cached --name-only 2>/dev/null || true
         git -C "$project_root" ls-files --others --exclude-standard 2>/dev/null || true
@@ -120,6 +135,7 @@ _manifest_doc_review_run_provider() {
 
 manifest_smart_documentation_review() {
     local commit_message="${1:-}"
+    local scope="${2:-}"
     local project_root="${MANIFEST_CLI_PROJECT_ROOT:-$(pwd)}"
 
     MANIFEST_CLI_DOC_REVIEW_REPORT_FILE=""
@@ -131,7 +147,7 @@ manifest_smart_documentation_review() {
     git -C "$project_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
 
     local changed_files
-    changed_files="$(_manifest_doc_review_changed_files "$project_root")"
+    changed_files="$(_manifest_doc_review_changed_files "$project_root" "$scope" | grep -v '^$' | sort -u)"
     [[ -n "$changed_files" ]] || return 0
 
     local changed_count docs_count command_count runtime_count completion_count config_count test_count other_count
