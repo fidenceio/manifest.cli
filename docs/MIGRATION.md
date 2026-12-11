@@ -20,7 +20,11 @@ current documentation only, and every retired file is under one root, `zArchive/
 moves its contents into `zArchive/docs/`, and `manifest cleanup` shows the move first.
 Tracked files move with `git mv`, so their history follows them. A name that already exists in
 `zArchive/docs/` is never overwritten: that entry stays where it is and is named, so you
-can compare the two. **Who is affected:** projects with a `docs/zArchive/`. **What to do:**
+can compare the two. Nothing is moved out of the project: when `zArchive` is a link to a
+folder outside it, or the archive folder you configured climbs out with `..`, both this move
+and each ship's archiving of old reports are skipped. A warning names the folder, and the
+files stay where they are. A link to a folder inside the project still works.
+**Who is affected:** projects with a `docs/zArchive/`. **What to do:**
 nothing, unless you set `docs.archive_folder` yourself. A folder of your own is kept
 and never moved. The old default value, `docs/zArchive`, which the installer wrote into your
 configuration, now means `zArchive/docs`.

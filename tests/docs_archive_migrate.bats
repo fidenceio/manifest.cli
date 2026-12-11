@@ -77,3 +77,55 @@ teardown() {
     [ "$status" -eq 0 ]
     [ -f zArchive/docs/OLD.md ]
 }
+
+# TRACKER §3: a zArchive root that is a symlink to a folder outside the project.
+# `mkdir -p` and `mv` follow the link, so the move created zArchive/docs/ at the
+# link target and moved the untracked LOCAL.md out of the repository there
+# (reproduced by the §142 steward review). `git mv` refused the tracked ones.
+# Nothing may leave the project: the move is refused as a whole and says why.
+@test "archive migrate: a zArchive root linked outside the project moves nothing out of it" {
+    local outside
+    outside="$(mk_scratch)"
+    ln -s "$outside" zArchive
+
+    run manifest_docs_archive_migrate "$SCRATCH" plan
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"outside the project"* ]]
+    [[ "$output" != *"move: "* ]]
+
+    run manifest_docs_archive_migrate "$SCRATCH" apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"outside the project"* ]]
+    # Nothing was created or moved at the link target, and every entry is
+    # still where it was, the untracked one included.
+    [ -z "$(ls -A "$outside")" ]
+    [ -f docs/zArchive/LOCAL.md ]
+    [ -f docs/zArchive/OLD.md ]
+    [ -f docs/zArchive/v1/NOTE.md ]
+
+    # A dangling link is refused the same way, and says so: where it leads
+    # cannot be checked.
+    rm zArchive
+    ln -s "$outside/not-yet" zArchive
+    run manifest_docs_archive_migrate "$SCRATCH" apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot be shown to stay inside the project"* ]]
+    [ ! -e "$outside/not-yet" ]
+    [ -f docs/zArchive/LOCAL.md ]
+}
+
+# Positive control: a link that stays inside the project is a layout choice, not
+# an escape. Everything moves, and the tracked entries are renames git can
+# follow: git mv refuses a destination "beyond a symbolic link", so the move
+# uses the resolved path.
+@test "archive migrate: a zArchive root linked to a folder inside the project still moves, as renames" {
+    mkdir store
+    ln -s store zArchive
+    run manifest_docs_archive_migrate "$SCRATCH" apply
+    [ "$status" -eq 0 ]
+    [ -f store/docs/OLD.md ]
+    [ -f store/docs/v1/NOTE.md ]
+    [ -f store/docs/LOCAL.md ]
+    [ ! -e docs/zArchive ]
+    [ "$(git status --porcelain -- store/docs/OLD.md docs/zArchive/OLD.md)" = "R  docs/zArchive/OLD.md -> store/docs/OLD.md" ]
+}

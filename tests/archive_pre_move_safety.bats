@@ -156,3 +156,51 @@ seed_audit_file() {
     [ "$(readlink zArchive/docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md)" = "/nonexistent/elsewhere.md" ]
     grep -q "the NEW report" docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md
 }
+
+# TRACKER §3: the same escape on the release sweep. With zArchive a symlink to a
+# folder outside the project, `mkdir -p` and `mv` put the report at the link
+# target: it left the repository, and the move log was written there too. The
+# report now stays in docs/ and the run says why; the ship is not failed.
+@test "§3: an archive root linked outside the project receives nothing, and the report stays in docs/" {
+    local outside
+    outside="$(mk_scratch)"
+    rmdir zArchive/docs zArchive
+    ln -s "$outside" zArchive
+    seed_audit_file "46.0.0" "real content"
+    git add docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md && git commit -q -m "seed"
+
+    run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ -f docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+    [ -z "$(ls -A "$outside")" ]
+    grep -q "outside the project" <<<"$output"
+
+    # A configured archive folder that climbs out with .. is the same escape.
+    rm zArchive
+    MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="../$(basename "$outside")/docs" run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ -f docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+    [ -z "$(ls -A "$outside")" ]
+    grep -q "outside the project" <<<"$output"
+
+    # The same, with the climb inside a part that does not exist yet, which no
+    # resolved prefix can vouch for.
+    MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="new/../../$(basename "$outside")/docs" run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ -f docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+    [ -z "$(ls -A "$outside")" ]
+    grep -q "cannot be shown to stay inside the project" <<<"$output"
+}
+
+@test "§3: positive control - an archive root linked inside the project still receives the report" {
+    rmdir zArchive/docs zArchive
+    mkdir -p store/docs
+    ln -s store zArchive
+    seed_audit_file "46.0.0" "real content"
+    git add docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md && git commit -q -m "seed"
+
+    run main_cleanup "46.12.2" "2026-05-05 22:00:00 UTC"
+    [ "$status" -eq 0 ]
+    [ ! -f docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+    [ -f store/docs/SECURITY_ANALYSIS_REPORT_v46.0.0.md ]
+}

@@ -40,7 +40,19 @@ manifest_docs_archive_migrate() {
         return 0
     fi
     dest_rel="$(manifest_docs_archive_folder_rel)"
-    dest="$root/$dest_rel"
+
+    # TRACKER §3: nothing leaves the project. With zArchive a link to a folder
+    # outside it, `mkdir -p` and `mv` followed the link and moved untracked
+    # entries out of the repository. The move is refused as a whole, and the
+    # resolved destination is used from here on: `git mv` refuses a destination
+    # "beyond a symbolic link", so a link inside the project needs it too.
+    local root_real
+    root_real="$(_manifest_cleanup_realdir "$root")" || return 1
+    if ! dest="$(_manifest_cleanup_landing "$root" "$root/$dest_rel")"; then
+        echo "   kept: $legacy_rel/ — $(_manifest_cleanup_landing_reason "$dest_rel" "$dest"), and the archive is moved only within it. Point $dest_rel at a folder inside the project, or remove the link."
+        return 1
+    fi
+    local dest_git_rel="${dest#"$root_real"/}"
 
     local entry name rel collided=0 moved=0
     while IFS= read -r entry; do
@@ -58,7 +70,7 @@ manifest_docs_archive_migrate() {
         fi
         mkdir -p "$dest" || return 1
         if [[ -n "$(git -C "$root" ls-files -- "$rel" 2>/dev/null | head -1)" ]]; then
-            git -C "$root" mv -- "$rel" "$dest_rel/$name" || { echo "   failed: $rel"; collided=1; continue; }
+            git -C "$root" mv -- "$rel" "$dest_git_rel/$name" || { echo "   failed: $rel"; collided=1; continue; }
         else
             mv -- "$entry" "$dest/$name" || { echo "   failed: $rel"; collided=1; continue; }
         fi
@@ -156,6 +168,46 @@ _manifest_cleanup_realdir() {
 _manifest_cleanup_is_inside() {
     local base="$1" candidate="$2"
     [[ "$candidate" == "$base" || "$candidate" == "$base"/* ]]
+}
+
+# Where a path that may not exist yet would physically land once `mkdir -p` and
+# `mv` follow every symlink on the way (TRACKER §3). $1 project root, $2 path.
+# Prints the physical path; returns 0 when it lies inside the project's physical
+# root, 1 when it does not or cannot be told. The archive moves take this as
+# their destination test: a zArchive root linked outside the project, or a
+# configured folder that climbs out with `..`, sent an untracked file out of the
+# repository to wherever the link pointed.
+#
+# The nearest existing ancestor is resolved with cd+pwd -P; the missing
+# remainder is appended as written. A dangling link on the way is refused, since
+# `mkdir -p` would create its target, and so is a `..` in the missing remainder,
+# which no resolved prefix can vouch for.
+_manifest_cleanup_landing() {
+    local root="$1" path="$2" root_real rest="" target
+    root_real="$(_manifest_cleanup_realdir "$root")" || return 1
+    [[ "$path" == /* ]] || path="$PWD/$path"
+    while [[ ! -e "$path" ]]; do
+        [[ -L "$path" ]] && return 1
+        rest="/${path##*/}$rest"
+        path="${path%/*}"
+        [[ -n "$path" ]] || path=/
+    done
+    case "$rest/" in */../*) return 1 ;; esac
+    [[ -d "$path" ]] || return 1
+    target="$(_manifest_cleanup_realdir "$path")" || return 1
+    target="${target%/}$rest"
+    printf '%s\n' "$target"
+    _manifest_cleanup_is_inside "$root_real" "$target"
+}
+
+# Why a landing was refused. $1 the folder as configured, $2 what
+# _manifest_cleanup_landing printed (empty when it could not resolve the path).
+_manifest_cleanup_landing_reason() {
+    if [[ -n "$2" ]]; then
+        printf '%s/ resolves outside the project (to %s)' "$1" "$2"
+    else
+        printf '%s/ cannot be shown to stay inside the project (a link with no target, or a .. through a folder that does not exist yet)' "$1"
+    fi
 }
 
 # Physical paths of LINKED worktrees (the main work tree excluded), one per
@@ -982,10 +1034,16 @@ main_cleanup() {
     local zarchive_dir
     zarchive_dir="$(get_zarchive_dir)"
 
-    local moved_count=0 skipped_count=0 kept_existing_count=0
+    local moved_count=0 skipped_count=0 kept_existing_count=0 kept_outside_count=0
     local -a move_entries=()
     if [[ -n "$version" ]]; then
         log_info "Archiving previous version documentation..."
+
+        # TRACKER §3: nothing leaves the project. An archive root linked to a
+        # folder outside it, or configured with a `..` that climbs out, took the
+        # report out of the repository and wrote the move log there.
+        local archive_landing="" archive_outside=""
+        archive_landing="$(_manifest_cleanup_landing "$MANIFEST_CLI_PROJECT_ROOT" "$zarchive_dir")" || archive_outside=1
 
         local f filename
         while IFS= read -r f; do
@@ -996,6 +1054,11 @@ main_cleanup() {
             # Skip the current version's own files.
             if [[ "$filename" == *"v$version"* ]]; then
                 skipped_count=$((skipped_count + 1))
+                continue
+            fi
+
+            if [[ -n "$archive_outside" ]]; then
+                kept_outside_count=$((kept_outside_count + 1))
                 continue
             fi
 
@@ -1042,6 +1105,12 @@ main_cleanup() {
         log_success "Archived $moved_count files, skipped $skipped_count files"
         if [[ "$kept_existing_count" -gt 0 ]]; then
             log_warning "$kept_existing_count file(s) not archived: the archive already holds a file of the same name."
+        fi
+        if [[ "$kept_outside_count" -gt 0 ]]; then
+            log_warning "$kept_outside_count file(s) not archived: $(_manifest_cleanup_landing_reason "$(manifest_docs_archive_folder_rel)" "$archive_landing"), and the archive sweep moves files only within it."
+            local _docs_dir
+            _docs_dir="$(get_docs_folder "$MANIFEST_CLI_PROJECT_ROOT")"
+            log_warning "  They stay in ${_docs_dir#"$MANIFEST_CLI_PROJECT_ROOT"/}/. Point the archive at a folder inside the project, or remove the link."
         fi
     fi
 
