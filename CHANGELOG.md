@@ -1,5 +1,16 @@
 # Changelog
 
+## [68.0.0] - 2026-12-11
+
+**Release Type:** Major
+
+### Changes
+
+- Fix(uninstall)!: remove only the runtime from ~/.manifest-cli and keep user state unless uninstall --purge; refuse paths git tracks
+- Docs: say uninstall keeps your configuration and state, and what uninstall --purge removes
+- Docs(tracker): record §3 (vii) and part of (v) fixed, and the uninstall leads found in review
+
+
 ## [67.0.0] - 2026-12-07
 
 **Release Type:** Major
@@ -140,19 +151,3 @@
 - Fix(init): the scaffolded release gate mounts the checkout read-only and copies it inside; host writes are an explicit opt-out (§100)
 - Docs(tracker): retire §97 and §100, file §98 and §101, re-anchor §1(d)
 - Test(release-gate): supply the clean-room input instead of assuming it, and probe docker after dropping the stub
-
-
-## [62.2.0] - 2026-11-09
-
-**Release Type:** Minor
-
-### Changes
-
-- Fix(ci): write the ShellCheck file lists under /tmp, not into the repo mount (§88)
-- Docs(agents): make the scrum-master charters' §88 deferral example historical
-- Feat(install): add top_level_commands to the IDE catalog; guard it and COMMAND_REFERENCE against the dispatcher (§72)
-- Docs(tracker): retire §72 into the release that follows
-- Fix(security): make the PII detector fire; refuse to read a failed scan as clean (§2b)
-- Fix(security): scan for private key material and refuse to sweep it into a commit (§2a)
-- Docs(tracker,migration): record §2(a)/(b), re-cut the resume order PRODUCT-first, decide the d6a8cfc increment
-- Docs(tracker): file the IDE-catalog lead under §11; make the resume baseline version-free; re-title §2 to its remainder and rank it below §4
