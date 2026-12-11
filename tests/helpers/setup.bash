@@ -76,6 +76,31 @@ if [[ -z "${TEST_GIT_CONFIG_GLOBAL:-}" || ! -f "$TEST_GIT_CONFIG_GLOBAL" ]]; the
 fi
 export GIT_CONFIG_GLOBAL="$TEST_GIT_CONFIG_GLOBAL"
 
+# Hermetic home: no test writes to the home folder of whoever runs the suite.
+# Half the test files never set HOME, and the code under test writes there:
+# tests/ship_resume.bats ran manifest_ship_repo_finish, which opened a ship log
+# in the real ~/.manifest-cli/logs and ran its keep-last-20 rotation there,
+# and the real `gh`, which wrote ~/.local/state/gh. A release gate on the
+# maintainer's Mac left a "finish v1.2.3" log among their own (TRACKER §3,
+# 2026-12-10). Every test starts in a home of its own under BATS_TEST_TMPDIR;
+# a test that sets HOME in setup() still wins, and so does a HOME already
+# inside BATS_TEST_TMPDIR when a test's child shell sources this file again
+# (config_malformed.bats does). The XDG variables are dropped, so a host that
+# sets them cannot point a tool back at the real folders.
+# MANIFEST_CLI_TEST_ORIGINAL_HOME keeps the runner's home for the guard test.
+if [[ -n "${BATS_TEST_TMPDIR:-}" ]]; then
+    case "${HOME:-}" in
+        "$BATS_TEST_TMPDIR"/*) ;;
+        *)
+            export MANIFEST_CLI_TEST_ORIGINAL_HOME="${MANIFEST_CLI_TEST_ORIGINAL_HOME:-${HOME:-}}"
+            HOME="$BATS_TEST_TMPDIR/home"
+            mkdir -p "$HOME"
+            export HOME
+            ;;
+    esac
+    unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+fi
+
 # Per-test scratch dir under bats's BATS_TMPDIR.
 #
 # The path is returned VERBATIM (not canonicalized). On macOS $TMPDIR lives under
