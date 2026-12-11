@@ -597,19 +597,133 @@ _manifest_release_gate_test_command() {
     local tier="${1:-full}"
     local configured="${MANIFEST_CLI_RELEASE_GATE_COMMAND:-}"
     MANIFEST_CLI_RELEASE_GATE_ARGV=()
+    _MANIFEST_CLI_GATE_GRACE_ACTIVE=0
+    _MANIFEST_CLI_GATE_GRACE_PATHS=""
     if [[ -n "${configured//[[:space:]]/}" ]]; then
         # Tokenize on whitespace into argv. No eval, no quote/metachar parsing.
         read -r -a MANIFEST_CLI_RELEASE_GATE_ARGV <<<"$configured"
         return 0
     fi
     if [[ -x "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}/scripts/run-tests.sh" ]]; then
-        # --no-cache: the release gate always executes the suite. The TTL'd
-        # green-run cache (§5.10) accelerates dev/CI loops, but nothing releases
-        # on a cached result — the gate must observe the tests passing here, now.
+        # --no-cache: the release gate always executes the tests it selects.
+        # The TTL'd green-run cache (§5.10) accelerates dev/CI loops, but nothing
+        # releases on a cached result — the gate must observe tests passing here,
+        # now.
         MANIFEST_CLI_RELEASE_GATE_ARGV=(./scripts/run-tests.sh --tier "$tier" --jobs 1 --no-cache)
+        # Grace period (§136): shortly after a ship, run only the tests for what
+        # changed since that ship's tag. --changed fails safe to the full suite
+        # for anything its map cannot place.
+        # Only a runner that implements --changed is narrowed: the gate that
+        # `manifest init` scaffolds, and many a hand-written one, accept only
+        # --tier/--jobs/--no-cache, and would either ignore the flag (a full run
+        # announced as a narrowed one) or refuse it.
+        local _grace_paths
+        if grep -qF -- '--changed)' "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}/scripts/run-tests.sh" 2>/dev/null \
+           && _grace_paths="$(_manifest_gate_grace_changed_paths "$tier")"; then
+            MANIFEST_CLI_RELEASE_GATE_ARGV+=(--changed)
+            _MANIFEST_CLI_GATE_GRACE_ACTIVE=1
+            _MANIFEST_CLI_GATE_GRACE_PATHS="$_grace_paths"
+            echo "⏱️  Release gate: grace period — the last ship's full gate passed within ${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}; testing only what changed since it ($(printf '%s\n' "$_grace_paths" | grep -c .) path(s)). Set release.gate_grace_within: off to always run the full suite."
+        fi
         return 0
     fi
     return 1
+}
+
+# Grace-period state for the current gate run. Set by
+# _manifest_release_gate_test_command, read by _manifest_release_gate_exec (which
+# hands the paths to --changed) and by the pass recorder (a narrowed pass never
+# restarts the window).
+_MANIFEST_CLI_GATE_GRACE_ACTIVE=0
+_MANIFEST_CLI_GATE_GRACE_PATHS=""
+
+# The record of the last FULL gate pass: "<epoch> <sha> <os> <tier> [<tag>]",
+# the tag added once that ship has tagged its release. Separate
+# from the freshness ledger, whose one-number format other readers rely on.
+_manifest_gate_full_pass_file() {
+    local repo_root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
+    echo "$repo_root/.manifest-cli/release-gate-full-pass"
+}
+
+# The grace window in whole seconds; 0 means off. Accepts <N>{s,m,h} or bare
+# seconds. Anything else is off: an unreadable window never narrows a gate.
+_manifest_gate_grace_seconds() {
+    local raw
+    raw="$(printf '%s' "${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$raw" in
+        *[0-9]s) raw="${raw%s}"; [[ "$raw" =~ ^[0-9]+$ ]] && { echo "$raw"; return; } ;;
+        *[0-9]m) raw="${raw%m}"; [[ "$raw" =~ ^[0-9]+$ ]] && { echo $((raw * 60)); return; } ;;
+        *[0-9]h) raw="${raw%h}"; [[ "$raw" =~ ^[0-9]+$ ]] && { echo $((raw * 3600)); return; } ;;
+        *) [[ "$raw" =~ ^[0-9]+$ ]] && { echo "$raw"; return; } ;;
+    esac
+    echo 0
+}
+
+# Prints the paths changed since the last ship when the grace period applies,
+# and returns non-zero (run the full suite) otherwise. All of these must hold:
+# the gate is the full tier; the last FULL pass was recorded on this operating
+# system, at the same tier, within the window; a release tag contains the
+# commit that pass verified, that ship stamped the record with it, and it is
+# still HEAD's most recent tag. Any other tag since (a hand-made one, a release
+# shipped with gate: none, or one whose own gate was narrowed) ends the grace:
+# its changes were never in a full run. The paths are those changed from that tag to the working tree,
+# plus untracked files, so work not yet committed is included.
+_manifest_gate_grace_changed_paths() {
+    local tier="${1:-full}"
+    [[ "$tier" == "full" ]] || return 1
+    local window
+    window="$(_manifest_gate_grace_seconds)"
+    [[ "$window" =~ ^[0-9]+$ && "$window" -gt 0 ]] || return 1
+    local record root epoch sha os rec_tier rec_tag now elapsed tag
+    record="$(_manifest_gate_full_pass_file)"
+    [[ -f "$record" ]] || return 1
+    read -r epoch sha os rec_tier rec_tag < "$record" 2>/dev/null || return 1
+    [[ -n "$rec_tag" ]] || return 1
+    [[ "$epoch" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+    [[ "$os" == "$(uname -s 2>/dev/null)" && "$rec_tier" == "$tier" ]] || return 1
+    now="$(_manifest_gate_now_epoch)"
+    [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    elapsed=$((now - epoch))
+    [[ "$elapsed" -ge 0 && "$elapsed" -le "$window" ]] || return 1
+    root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
+    tag="$(git -C "$root" describe --tags --abbrev=0 HEAD 2>/dev/null)" || return 1
+    [[ -n "$tag" && "$tag" == "$rec_tag" ]] || return 1
+    git -C "$root" merge-base --is-ancestor "$sha" "$tag" 2>/dev/null || return 1
+    {
+        # --no-renames: a move out of modules/core/ must list the old path too.
+        git -C "$root" diff --name-only --no-renames "$tag" 2>/dev/null || return 1
+        git -C "$root" ls-files --others --exclude-standard 2>/dev/null
+    } | awk 'NF && $0 !~ /^\.manifest-cli\//' | sort -u
+    # .manifest-cli/ is Manifest's own state (this record among it), not work.
+    return "${PIPESTATUS[0]}"
+}
+
+# Record a full gate pass for the grace period. Only the auto-detected suite at
+# its own selection counts: a configured gate_command ran something Manifest
+# cannot vouch for, and a narrowed (grace) pass must not restart the window.
+_manifest_gate_record_full_pass() {
+    [[ -z "${MANIFEST_CLI_RELEASE_GATE_COMMAND//[[:space:]]/}" ]] || return 0
+    [[ "${_MANIFEST_CLI_GATE_GRACE_ACTIVE:-0}" == "1" ]] && return 0
+    local tier="${1:-}" record sha
+    record="$(_manifest_gate_full_pass_file)"
+    sha="$(git -C "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}" rev-parse HEAD 2>/dev/null)" || return 0
+    mkdir -p "${record%/*}" 2>/dev/null || return 0
+    printf '%s %s %s %s\n' "$(_manifest_gate_now_epoch)" "$sha" "$(uname -s 2>/dev/null)" "$tier" > "$record" 2>/dev/null || true
+}
+
+# Stamp the release tag onto a full-pass record this ship wrote (four fields).
+# A record that already carries a tag is an earlier ship's: a narrowed ship
+# leaves it alone, so its own tag then ends the grace (see above).
+_manifest_gate_record_full_pass_tag() {
+    local tag="${1:-}" record epoch sha os tier extra root
+    [[ -n "$tag" ]] || return 0
+    record="$(_manifest_gate_full_pass_file)"
+    [[ -f "$record" ]] || return 0
+    read -r epoch sha os tier extra < "$record" 2>/dev/null || return 0
+    [[ -z "$extra" && -n "$tier" ]] || return 0
+    root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
+    git -C "$root" merge-base --is-ancestor "$sha" "$tag" 2>/dev/null || return 0
+    printf '%s %s %s %s %s\n' "$epoch" "$sha" "$os" "$tier" "$tag" > "$record" 2>/dev/null || true
 }
 
 # Argv of the resolved release-gate command. Populated by
@@ -684,7 +798,15 @@ _manifest_release_gate_exec() {
     # or a `< /dev/tty` prompt whose `-t 0` guard is now true — hangs the ship
     # waiting on a keypress. Closing stdin makes every such guard fall to its
     # non-interactive path.
+    #
+    # In the grace period (§136) the changed paths go to --changed through the
+    # variable it reads; nothing else of the caller's environment passes.
+    local -a _grace_env=()
+    if [[ "${_MANIFEST_CLI_GATE_GRACE_ACTIVE:-0}" == "1" ]]; then
+        _grace_env=(MANIFEST_CLI_TEST_CHANGED_PATHS="${_MANIFEST_CLI_GATE_GRACE_PATHS-}")
+    fi
     env -i \
+        ${_grace_env[@]+"${_grace_env[@]}"} \
         PATH="$(_manifest_gate_path_floor "${PATH-}")" \
         HOME="${HOME-}" \
         USER="${USER-}" \
@@ -1034,6 +1156,7 @@ manifest_release_gate_run() {
                         # so a later no-delta stamp-only ship may skip until the
                         # window lapses (_manifest_gate_pass_is_fresh).
                         _manifest_gate_record_pass
+                        _manifest_gate_record_full_pass "$tier"
                     else
                         log_error "Release gate failed: '${cmd_display}' returned non-zero. No version changes were made."
                         return 1
@@ -2632,6 +2755,7 @@ manifest_ship_workflow() {
             emit_ship_failure_report "create_tag" "$workflow_start_sha" "$new_version" "$workflow_tag_name" "$workflow_push_status" "$workflow_homebrew_status"
             return 1
         fi
+        _manifest_gate_record_full_pass_tag "$workflow_tag_name"
         echo ""
 
         # Push changes

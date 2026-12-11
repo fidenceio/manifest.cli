@@ -63,10 +63,10 @@ fi
 # suite: an unmapped path, any modules/core/* or tests/helpers/* change, a change
 # to the map itself, or an undeterminable base all force full. A changed test file
 # runs itself; a docs-only change runs smoke. The narrowed-vs-full decision is
-# logged loudly to stderr so a reduced run is never silent. --changed is a
-# convenience for local/CI-PR pre-checks ONLY — push-to-main and the release gate
-# still run full; nothing merges or releases on a narrowed run. Cannot combine with
-# explicit test-file arguments.
+# logged loudly to stderr so a reduced run is never silent. --changed serves
+# local/CI-PR pre-checks and the release gate's grace period after a full-pass
+# ship (release.gate_grace_within, §136); push-to-main still runs full. Cannot
+# combine with explicit test-file arguments.
 #
 # --cache / --no-cache control the TTL'd green-run cache (§5.10). After a run
 # passes, run-tests.sh records a fingerprint of the test-relevant tree (modules/
@@ -282,8 +282,8 @@ _resolve_changed_selection() {
             tests/coverage-map.tsv) reason="coverage map changed: $f"; break ;;
         esac
         case "$f" in
-            docs/*|*.md|README*|LICENSE*|CHANGELOG*) continue ;;  # docs-only: no tests
-            tests/*.bats) selected="$selected"$'\n'"$REPO_ROOT/$f"; continue ;;  # run the edited test
+            # run the edited test; a deleted one has nothing to run
+            tests/*.bats) [ -f "$REPO_ROOT/$f" ] && selected="$selected"$'\n'"$REPO_ROOT/$f"; continue ;;
         esac
         hit=0
         while IFS=$'\t' read -r glob files; do
@@ -296,6 +296,11 @@ _resolve_changed_selection() {
                 done
             fi
         done < "$COVERAGE_MAP"
+        # The map is read first: some guards read the docs themselves (README's
+        # requirements table, the tracker). Docs no row names run no tests.
+        if [ "$hit" -eq 0 ]; then
+            case "$f" in docs/*|*.md|README*|LICENSE*|CHANGELOG*) continue ;; esac
+        fi
         if [ "$hit" -eq 0 ]; then
             reason="unmapped path changed: $f"; break
         fi
@@ -375,6 +380,10 @@ _cache_fingerprint() {
           find modules tests scripts -type f -print0 2>/dev/null \
           | sort -z | xargs -0 $_HASH_CMD 2>/dev/null )
         bats --version 2>/dev/null
+        # The system the run passed on (§136): the checkout is shared with the
+        # Linux container leg, so without this a green Linux run would satisfy
+        # a macOS run on the same bytes, and the reverse.
+        printf 'system=%s|%s\n' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)"
         printf 'scope=%s\n' "$1"
         # The skip controls decide whether a run passes, so they are part of
         # what a green run was green FOR: without them in the key, a run

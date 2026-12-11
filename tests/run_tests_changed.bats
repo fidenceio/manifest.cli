@@ -70,14 +70,32 @@ NONSMOKE_FILE="/recipe.bats"
     [[ "$stderr" == *"coverage map changed"* ]]
 }
 
-@test "changed: a docs-only change runs the smoke tier (no module tests)" {
+@test "changed: a docs change runs the guards that read this repo's docs, plus smoke, and no module tests" {
     MANIFEST_CLI_TEST_CHANGED_PATHS="docs/USER_GUIDE.md" \
         run --separate-stderr RUN --changed --jobs 1 --print-cmd
     [ "$status" -eq 0 ]
-    # smoke present, no mapped/full
     [[ "$output" == *"$SMOKE_FILE"* ]]
+    [[ "$output" == *"/tracker_tier_order.bats"* ]]
     [[ "$output" != *"$NONSMOKE_FILE"* ]]
     [[ "$output" != "bats $TEST_REPO_ROOT/tests" ]]
+}
+
+@test "changed: a README change runs the test that reads README's requirements table (§136)" {
+    # The grace period narrows the release gate with this selection; a README
+    # edit that breaks install_requirements must not pass it.
+    MANIFEST_CLI_TEST_CHANGED_PATHS="README.md" \
+        run --separate-stderr RUN --changed --jobs 1 --print-cmd
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/install_requirements.bats"* ]]
+    [[ "$output" != "bats $TEST_REPO_ROOT/tests" ]]
+}
+
+@test "changed: a deleted test file is not handed to bats" {
+    MANIFEST_CLI_TEST_CHANGED_PATHS="tests/zz_deleted_since_the_tag.bats" \
+        run --separate-stderr RUN --changed --jobs 1 --print-cmd
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"zz_deleted_since_the_tag"* ]]
+    [[ "$output" == *"$SMOKE_FILE"* ]]
 }
 
 @test "changed: an edited test file runs itself (plus smoke)" {

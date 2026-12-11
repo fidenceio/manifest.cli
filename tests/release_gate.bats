@@ -240,6 +240,147 @@ EOF
     [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier smoke --jobs 1 --no-cache" ]
 }
 
+# --- grace period after a ship (§136) ----------------------------------------
+# A project with the auto-detected runner, one release tagged, and a full-pass
+# record for the tagged commit stamped $1 seconds ago on system $2.
+_grace_fixture() {
+    local age="${1:-60}" os="${2:-$(uname -s)}" proj="$MANIFEST_CLI_PROJECT_ROOT"
+    mkdir -p "$proj/scripts" "$proj/modules/git"
+    # The stub declares --changed, as Manifest's own runner does.
+    printf '#!/bin/sh\n# --changed)\nexit 0\n' > "$proj/scripts/run-tests.sh"
+    chmod +x "$proj/scripts/run-tests.sh"
+    echo "# a" > "$proj/modules/git/a.sh"
+    git -C "$proj" init -q
+    git -C "$proj" config user.email t@example.com
+    git -C "$proj" config user.name T
+    git -C "$proj" add -A
+    git -C "$proj" commit -q -m first
+    git -C "$proj" tag v1.0.0
+    mkdir -p "$proj/.manifest-cli"
+    printf '%s %s %s full\n' "$(( $(date -u +%s) - age ))" "$(git -C "$proj" rev-parse HEAD)" "$os" \
+        > "$proj/.manifest-cli/release-gate-full-pass"
+    # The ship that made that pass then tagged v1.0.0 and stamped the record.
+    MANIFEST_CLI_PROJECT_ROOT="$proj" _manifest_gate_record_full_pass_tag v1.0.0
+    # New work since the ship: one committed, one not yet committed.
+    echo "# b" > "$proj/modules/git/b.sh"
+    git -C "$proj" add modules/git/b.sh
+    git -C "$proj" commit -q -m second
+    echo "# c" >> "$proj/modules/git/a.sh"
+    # ...and one not yet added: the runner's own ls-files is replaced by this list.
+    echo "# new" > "$proj/modules/git/new.sh"
+    unset MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN
+}
+
+@test "release_gate: within the grace period after a ship, the gate tests only what changed since its tag (§136)" {
+    _grace_fixture 600
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "${MANIFEST_CLI_RELEASE_GATE_ARGV[*]}" = "./scripts/run-tests.sh --tier full --jobs 1 --no-cache --changed" ]
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "1" ]
+    [ "$_MANIFEST_CLI_GATE_GRACE_PATHS" = "$(printf 'modules/git/a.sh\nmodules/git/b.sh\nmodules/git/new.sh')" ]
+}
+
+@test "release_gate: outside the grace window, on another system, with grace off, or after a smoke-tier pass, the gate runs the full suite (§136)" {
+    _grace_fixture 7200
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "${MANIFEST_CLI_RELEASE_GATE_ARGV[*]}" = "./scripts/run-tests.sh --tier full --jobs 1 --no-cache" ]
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+
+    rm -rf "$MANIFEST_CLI_PROJECT_ROOT"; mkdir -p "$MANIFEST_CLI_PROJECT_ROOT"
+    _grace_fixture 60 "NotThisSystem"
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+
+    rm -rf "$MANIFEST_CLI_PROJECT_ROOT"; mkdir -p "$MANIFEST_CLI_PROJECT_ROOT"
+    _grace_fixture 60
+    export MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN=off
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+    [ "${MANIFEST_CLI_RELEASE_GATE_ARGV[*]}" = "./scripts/run-tests.sh --tier full --jobs 1 --no-cache" ]
+
+    # A smoke-tier pass earns no full-tier grace.
+    rm -rf "$MANIFEST_CLI_PROJECT_ROOT"; mkdir -p "$MANIFEST_CLI_PROJECT_ROOT"
+    unset MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN
+    _grace_fixture 60
+    sed -i.bak 's/ full / smoke /' "$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass"
+    grep -q ' smoke ' "$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass"
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+}
+
+@test "release_gate: in the grace period the runner receives --changed and the changed paths, and a narrowed pass keeps the window (§136)" {
+    _grace_fixture 600
+    printf '#!/bin/sh\n# --changed)\nprintf "%%s\\n" "$*" > runtests.args\nprintf "%%s" "$MANIFEST_CLI_TEST_CHANGED_PATHS" > runtests.paths\nexit 0\n' \
+        > "$MANIFEST_CLI_PROJECT_ROOT/scripts/run-tests.sh"
+    local before
+    before="$(cat "$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass")"
+    export MANIFEST_CLI_RELEASE_GATE="local-tests"
+    run manifest_release_gate_run "pre-bump"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"grace period"* ]]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache --changed" ]
+    # The recording runner above is itself a change since the tag.
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.paths")" = "$(printf 'modules/git/a.sh\nmodules/git/b.sh\nmodules/git/new.sh\nscripts/run-tests.sh')" ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass")" = "$before" ]
+}
+
+@test "release_gate: a runner that does not implement --changed is never narrowed, inside the window or not (§136)" {
+    _grace_fixture 60
+    # The gate `manifest init` scaffolds accepts only --tier/--jobs/--no-cache.
+    printf '#!/bin/sh\nexit 0\n' > "$MANIFEST_CLI_PROJECT_ROOT/scripts/run-tests.sh"
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+    [ "${MANIFEST_CLI_RELEASE_GATE_ARGV[*]}" = "./scripts/run-tests.sh --tier full --jobs 1 --no-cache" ]
+}
+
+@test "release_gate: a full pass whose release was never tagged earns no grace (§136)" {
+    _grace_fixture 60
+    # Re-point the record at the untagged commit: that gate passed, but no
+    # release followed it.
+    printf '%s %s %s full\n' "$(date -u +%s)" "$(git -C "$MANIFEST_CLI_PROJECT_ROOT" rev-parse HEAD)" "$(uname -s)" \
+        > "$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass"
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+}
+
+@test "release_gate: the ship stamps its tag onto the full-pass record it wrote, and never onto an earlier one (§136)" {
+    _grace_fixture 60
+    local rec="$MANIFEST_CLI_PROJECT_ROOT/.manifest-cli/release-gate-full-pass"
+    [ "$(awk '{print $5}' "$rec")" = "v1.0.0" ]
+    # A narrowed ship tags v1.1.0 but wrote no record: the stamp stays v1.0.0.
+    git -C "$MANIFEST_CLI_PROJECT_ROOT" tag v1.1.0
+    _manifest_gate_record_full_pass_tag v1.1.0
+    [ "$(awk '{print $5}' "$rec")" = "v1.0.0" ]
+    # ...so the next ship in the window gets no grace: v1.1.0 was never run in full.
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+}
+
+@test "release_gate: any tag since the stamped one ends the grace, so its changes cannot drop out (§136)" {
+    _grace_fixture 600
+    local proj="$MANIFEST_CLI_PROJECT_ROOT"
+    echo "# broken" > "$proj/modules/git/broken.sh"
+    git -C "$proj" add modules/git/broken.sh
+    git -C "$proj" commit -q -m wip
+    git -C "$proj" tag wip
+    echo "# d" > "$proj/modules/git/d.sh"
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "0" ]
+    [ "${MANIFEST_CLI_RELEASE_GATE_ARGV[*]}" = "./scripts/run-tests.sh --tier full --jobs 1 --no-cache" ]
+}
+
+@test "release_gate: a file moved since the tag is listed under its old path too, so a move out of modules/core/ cannot hide (§136)" {
+    _grace_fixture 600
+    local proj="$MANIFEST_CLI_PROJECT_ROOT"
+    # An exact move of a file the tag holds: rename detection would list only
+    # the new path, and the old folder's fail-safe would never see it.
+    git -C "$proj" checkout -q -- modules/git/a.sh
+    mkdir -p "$proj/lib"
+    git -C "$proj" mv modules/git/a.sh lib/a.sh
+    _manifest_release_gate_test_command "full" >/dev/null
+    [ "$_MANIFEST_CLI_GATE_GRACE_ACTIVE" = "1" ]
+    [ "$_MANIFEST_CLI_GATE_GRACE_PATHS" = "$(printf 'lib/a.sh\nmodules/git/a.sh\nmodules/git/b.sh\nmodules/git/new.sh')" ]
+}
+
 @test "release_gate: a configured gate_command owns its tiering (no --tier appended)" {
     export MANIFEST_CLI_RELEASE_GATE_COMMAND="my-runner --everything"
     MANIFEST_CLI_RELEASE_GATE_ARGV=()

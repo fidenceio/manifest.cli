@@ -82,6 +82,21 @@ _seed_marker() {
     [ "$output" != "$one" ]
 }
 
+@test "cache: the system is part of the key — a green Linux run cannot satisfy a macOS run (§136)" {
+    local stub="$BATS_TEST_TMPDIR/stub-bin"
+    mkdir -p "$stub"
+    printf '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Darwin ;; esac\n' > "$stub/uname"
+    chmod +x "$stub/uname"
+    run env PATH="$stub:$PATH" "$TEST_REPO_ROOT/scripts/run-tests.sh" --print-cache-key "$(PROBE)"
+    [ "$status" -eq 0 ]
+    local darwin="$output"
+    printf '#!/bin/sh\ncase "$1" in -m) echo arm64 ;; *) echo Linux ;; esac\n' > "$stub/uname"
+    run env PATH="$stub:$PATH" "$TEST_REPO_ROOT/scripts/run-tests.sh" --print-cache-key "$(PROBE)"
+    [ "$status" -eq 0 ]
+    [ -n "$darwin" ] && [ -n "$output" ]
+    [ "$output" != "$darwin" ]
+}
+
 @test "cache: --jobs does NOT change the key (parallelism is not part of scope)" {
     run RUN --print-cache-key --jobs 1 "$(PROBE)"
     local serial="$output"

@@ -1013,6 +1013,11 @@ MANIFEST_CLI_GATE_CONTAINER
 #   --tier smoke        baseline checks only (fast preflight)
 #   --tier full         baseline + project checks (the release default)
 #   --jobs, --no-cache  accepted for the ship contract; unused here
+#   --changed           sent only to a runner with a case arm for it (the gate
+#                       greps the source for that arm): it narrows the run to
+#                       MANIFEST_CLI_TEST_CHANGED_PATHS in the release gate's
+#                       grace period. This script has no such arm, so it always
+#                       runs in full.
 #
 # The BASELINE section proves structural sanity (VERSION shape, shell syntax,
 # JSON parse). It is NOT a substitute for real tests — extend the PROJECT

@@ -8,9 +8,9 @@
 # This map is a CONVENIENCE for local / CI-PR pre-checks only. It is deliberately
 # coarse (directory-level) and FAIL-SAFE: a changed path matching NO row, any
 # modules/core/* or tests/helpers/* change, or a change to this file itself forces
-# the FULL suite. Nothing merges to main or releases on a narrowed run — the
-# release gate and push-to-main always run full. When unsure, leave a path
-# unmapped; it falls back to full.
+# the FULL suite. Push-to-main always runs full; the release gate narrows only in
+# its grace period after a full-pass ship (release.gate_grace_within, §136).
+# When unsure, leave a path unmapped; it falls back to full.
 #
 # Derivation: each row lists the tests that load/exercise that module directory
 # (evidence sweep over `source`/`load_modules` in tests/). Integration tests that
@@ -30,3 +30,6 @@ modules/system/*.sh	apply_audit_log.bats driver_detection.bats env_dispatch.bats
 modules/workflow/*.sh	init_ship_readiness.bats doc_handoff.bats doc_review.bats fleet_apply_lock.bats fleet_partial_failure_recovery.bats fleet_unfinished_release.bats fleet_ship_plan_dirty_column.bats github_actions_status.bats release_gate.bats ship_auto_commit_guard.bats ship_doc_handoff.bats ship_failure_classify.bats ship_local_apply.bats ship_pretag_reentrancy.bats ship_release_branch_guard.bats ship_resume.bats
 completions/*	completions.bats
 examples/*.sh	env_k8s_reference.bats env_dockerfile_reference.bats
+# Docs are skipped unless a row names them; these guards read this repo's own docs.
+*.md	gitignore_self_apply.bats help_dispatch_parity.bats install_requirements.bats namespace_audit_extended.bats platform_line_endings.bats security_key_material.bats tracker_citation_resolution.bats tracker_release_state.bats tracker_tier_order.bats version_single_source.bats
+docs/*	gitignore_self_apply.bats help_dispatch_parity.bats install_requirements.bats namespace_audit_extended.bats platform_line_endings.bats security_key_material.bats tracker_citation_resolution.bats tracker_release_state.bats tracker_tier_order.bats version_single_source.bats
