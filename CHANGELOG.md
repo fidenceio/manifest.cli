@@ -1,5 +1,15 @@
 # Changelog
 
+## [68.0.1] - 2026-12-11
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(tests): give every test a home of its own, so the suite never writes to the home folder of whoever runs it
+- Docs(tracker): record the test suite's writes to the runner's home as fixed, and file §142, one archive root with a built-in move from docs/zArchive
+
+
 ## [68.0.0] - 2026-12-11
 
 **Release Type:** Major
@@ -139,15 +149,3 @@
 - Docs(tracker): retire §4 as fixed, file §103 for the writers that ignore docs.folder and files.readme
 - Test(release-gate): supply the make the gate's image would, so the copy-branch test runs on the Alpine leg
 - Test(container): install kustomize in both CI legs, record the three new platform skips, and fix a backwards stat shim
-
-
-## [63.0.0] - 2026-11-09
-
-**Release Type:** Major
-
-### Changes
-
-- Feat(env)!: the secret store is configuration; generate fails closed without it and a Component fills {env} (§97)
-- Fix(init): the scaffolded release gate mounts the checkout read-only and copies it inside; host writes are an explicit opt-out (§100)
-- Docs(tracker): retire §97 and §100, file §98 and §101, re-anchor §1(d)
-- Test(release-gate): supply the clean-room input instead of assuming it, and probe docker after dropping the stub
