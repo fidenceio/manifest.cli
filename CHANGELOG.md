@@ -1,5 +1,17 @@
 # Changelog
 
+## [69.0.0] - 2026-12-12
+
+**Release Type:** Major
+
+### Changes
+
+- Feat(release-gate): a grace period after a full-pass ship, and a cache key that names the system (§136)
+- Feat!: one archive root in zArchive/docs, and release notes drafted from the diff that pause a sweep for confirmation (§142, §143)
+- Docs(tracker): retire §136, §142 and §143 into the release that follows, and file §144 for what that release left open
+- Fix(archive): nothing moves out of the project through a symlinked or climbing archive root (§3)
+
+
 ## [68.0.1] - 2026-12-11
 
 **Release Type:** Patch
@@ -133,19 +145,3 @@
 - Fix(env): env generate replaces only the files it wrote; a hand-authored .env.example or k8s/env file is left untouched (§3(d))
 - Docs(migration): point the §97 section at a phrase its CHANGELOG entry actually carries
 - Docs(tracker): retire §98 and §108, close §3(d), file §109 and §110, re-anchor the env items and the citation table
-
-
-## [63.0.1] - 2026-11-10
-
-**Release Type:** Patch
-
-### Changes
-
-- Fix(docs): land every managed-doc write through one stage-beside-the-target helper (§3)
-- Docs(tracker): file §3's write-then-rename slice as fixed and point the resume order at it
-- Fix(init): judge .gitignore upgrades by what the file decides, not by its lines (§1(a))
-- Docs(tracker): file §1(a) as fixed with its two review corrections, and §102 for the inert .yarn/ negations
-- Fix(git): stage only the release write areas in the ship's version commit (§4)
-- Docs(tracker): retire §4 as fixed, file §103 for the writers that ignore docs.folder and files.readme
-- Test(release-gate): supply the make the gate's image would, so the copy-branch test runs on the Alpine leg
-- Test(container): install kustomize in both CI legs, record the three new platform skips, and fix a backwards stat shim
