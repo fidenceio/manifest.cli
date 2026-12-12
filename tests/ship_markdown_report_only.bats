@@ -7,8 +7,8 @@
 # whitespace stripped (a markdown hard line break is two trailing spaces) and
 # runs of blank lines collapsed, in prose and inside fenced code alike. The
 # version commit stages the docs tree, so the rewrite went out inside the
-# release, named in no preview. Observed on this repo's own v69.0.0, whose
-# release commit carried a one-line docs/TRACKER.md change beside VERSION and
+# release, named in no preview. Observed on this repo's own 2026-12-12 major
+# release, whose release commit carried a one-line docs/TRACKER.md change beside VERSION and
 # CHANGELOG.md. Now the step validates the files as written, says what it
 # found, and leaves them alone.
 
