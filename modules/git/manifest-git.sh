@@ -865,9 +865,10 @@ manifest_release_write_areas() {
     else
         candidates+=("$repo/${MANIFEST_CLI_DOCS_ARCHIVE_FOLDER:-}")
     fi
-    # Two writers do not follow `docs.folder`: validate_project cleans the
-    # literal `docs/` tree, and the docs-site generator writes its Pages
-    # workflow under `.github/workflows/`. Both are areas by what they do.
+    # Two writers do not follow `docs.folder`: the archive migration (§142)
+    # moves entries out of the literal `docs/zArchive/`, and the docs-site
+    # generator writes its Pages workflow under `.github/workflows/`. Both are
+    # areas by what they do. (validate_project no longer writes: §3.)
     # `.manifest-cli/` is NOT an area: the gate writes its ledger there before
     # the auto-commit, nothing writes there between the two commits, and
     # naming a tracked-but-ignored directory makes `git add` print its

@@ -98,9 +98,9 @@ feature is turned on:
     named and left in the working tree. Such a path may come from the merge in step 7,
     a release-notes provider command, a hook, or another session during steps 7–11.
     Step 18 accepts exactly that set of paths. `git.allow_gate_drift: true` brings back
-    the whole-tree sweep. The markdown cleaning that runs just before this step
-    rewrites only the README and the docs folder, so its writes are inside the write
-    areas. When `docs.handoff` pauses a release, the run stops just before this commit
+    the whole-tree sweep. The markdown check that runs just before this step reads the
+    README and the docs folder and reports what it finds. It writes nothing, so it
+    adds nothing to the release commit. When `docs.handoff` pauses a release, the run stops just before this commit
     with exit code `4`: nothing is committed, tagged or pushed.
 13. Create the tag. Just before it does, Manifest records the release as in flight in
     `.git/manifest-ship/in-flight`. This record is a `local-write` inside `.git`, so it

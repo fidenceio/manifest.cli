@@ -299,8 +299,8 @@ committed_paths() { git show --name-status --format= HEAD | LC_ALL=C sort | tr '
     mkdir -p etc
     MANIFEST_CLI_DOCS_FOLDER=../outside MANIFEST_CLI_DOCS_ARCHIVE_FOLDER=/etc \
         run manifest_release_write_areas "$REPO"
-    # Literal `docs` stays listed whatever docs.folder says: validate_project
-    # cleans that tree by its literal name.
+    # Literal `docs` stays listed whatever docs.folder says: the archive
+    # migration (§142) moves entries out of `docs/zArchive/` by its literal name.
     [ "$output" = $'VERSION\netc\ndocs' ]
     # `.manifest-cli/` is never an area, tracked or not: nothing writes there
     # between the two commits, and naming it tracked-but-ignored makes `git

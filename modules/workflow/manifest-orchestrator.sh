@@ -2658,12 +2658,17 @@ manifest_ship_workflow() {
         echo ""
     fi
     
-    # Final markdown validation and fixing (before commit)
-    echo "🔍 Final markdown validation and fixing..."
-    if validate_project "true"; then
+    # Final markdown validation, report only (TRACKER §3). This step used to
+    # pass "true", which rewrote README.md and every .md under docs/ through
+    # clean_markdown — hard line breaks and whitespace inside fenced code
+    # stripped, blank-line runs collapsed — and the version commit below then
+    # carried the rewrite, named in no preview. It validates the files as
+    # written and changes nothing.
+    echo "🔍 Final markdown validation (report only)..."
+    if validate_project "false"; then
         echo "✅ Markdown validation completed"
     else
-        echo "⚠️  Markdown validation found issues, but continuing..."
+        echo "⚠️  Markdown validation found issues; the files are left as written, continuing..."
     fi
     echo ""
     

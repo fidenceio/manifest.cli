@@ -12,7 +12,22 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## One archive root, a grace period after a ship, and release notes that describe the release — the newest change; its release is the first CHANGELOG entry that mentions `zArchive/docs`
+## A release no longer rewrites your Markdown — the newest change; its release is the first CHANGELOG entry that mentions `markdown check reports only`
+
+**`manifest ship` no longer edits `README.md` or the `.md` files under `docs/`.** Just
+before the release commit, it used to remove trailing whitespace from those files and
+reduce every run of blank lines to one, then commit the result as part of the release.
+The preview did not mention this. Two trailing spaces are how Markdown writes a line
+break, so those breaks were lost, and so was whitespace inside fenced code blocks. Now
+the same check reads the files and reports what it finds, such as
+`Trailing whitespace found`, and leaves them as you wrote them. The release commit
+carries only what the release itself writes.
+**Who is affected:** projects whose README or docs have trailing whitespace or repeated
+blank lines. Each ship now reports those files and does not change them. **What to do:**
+nothing, unless you relied on the ship to tidy those files. If you did, tidy them in
+your editor or with a Markdown linter, and commit the result yourself.
+
+## One archive root, a grace period after a ship, and release notes that describe the release — its release is the first CHANGELOG entry that mentions `zArchive/docs`
 
 **Old documentation now lives in `zArchive/docs/`, not `docs/zArchive/`.** `docs/` holds
 current documentation only, and every retired file is under one root, `zArchive/`
