@@ -1,5 +1,16 @@
 # Changelog
 
+## [69.0.1] - 2026-12-13
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(ship): the markdown check reports only, and a release no longer rewrites README.md or docs/*.md (§3)
+- Docs(tracker): record §3's markdown step as fixed, and the decision that settled it
+- Test(ship): the markdown guard's header names the release by date, not by version
+
+
 ## [69.0.0] - 2026-12-12
 
 **Release Type:** Major
@@ -124,24 +135,3 @@
 ### Changes
 
 - Docs(tracker): file §111 as open (GitHub Actions off for the organisation; the ship's CI tick describes an older commit), put its question ahead of the order and its fix first in item 2, cross-reference §12, §68 and §91
-
-
-## [63.0.2] - 2026-11-14
-
-**Release Type:** Patch
-
-### Changes
-
-- Fix(homebrew): render the tap formula with its own header instead of the template's sentinel comment
-- Chore(repo): delete the three retired *.manifest sidecars and their mentions in robots.txt and ai.txt
-- Chore(docs): delete the three superseded trackers under docs/zArchive/trackers
-- Chore(canonical): drop the pre-rename fidenceio.manifest.cli slug from every default
-- Docs: correct stale names in comments, help text and examples
-- Docs(contributing): write down the two audiences and point the agent charters at it
-- Docs(tracker): close §1(e) and §36's shipped instance, file §107, refresh §1, §11 and §67
-- Docs(tracker): file §104-§106 from the env fixture run, promote §98 to T2, order the fix release
-- Fix(env): pass the Dockerfile bridge block to awk through the environment, so macOS can update it (§108)
-- Fix(env): read secret, required and public through one predicate and refuse a flag that is not a boolean (§98)
-- Fix(env): env generate replaces only the files it wrote; a hand-authored .env.example or k8s/env file is left untouched (§3(d))
-- Docs(migration): point the §97 section at a phrase its CHANGELOG entry actually carries
-- Docs(tracker): retire §98 and §108, close §3(d), file §109 and §110, re-anchor the env items and the citation table
