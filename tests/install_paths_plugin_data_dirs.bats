@@ -4,9 +4,11 @@
 #   - scans ${MANIFEST_CLI_CLOUD_DIR:-$HOME/.manifest-cloud}/cli-plugins/ for
 #     *.data-dirs files
 #   - emits one path per line; literal $HOME is the only allowed substitution
-#   - silently drops comments, blank lines, and paths that don't resolve
-#     under $HOME/ (defense-in-depth — plugin manifests can't request the
-#     uninstaller delete /etc)
+#   - silently drops comments, blank lines, paths that are not written under
+#     $HOME/, and paths with a tab or a . or .. component
+#   - is a list of the user's state, not of what uninstall removes: the
+#     uninstall plan keeps each one unless --purge, and under --purge checks
+#     where it really resolves (tests/uninstall_owned_only.bats)
 
 load 'helpers/setup'
 
@@ -103,15 +105,36 @@ _write_manifest() {
     grep -qx "$HOME/.b" <<<"$output"
 }
 
-@test "data_dirs() includes plugin-declared dirs" {
-    _write_manifest "cloud/agent.data-dirs" '$HOME/.manifest-agent'
-    run manifest_install_paths_data_dirs
-    grep -qx "$HOME/.manifest-agent" <<<"$output"
+# `$HOME/../other` begins with "$HOME/", so the prefix test alone passed a
+# path outside the home folder (TRACKER §3 (i)).
+@test "drops a path with a .. or . component, wherever it sits" {
+    _write_manifest "cloud/x.data-dirs" \
+        '$HOME/../outside' \
+        '$HOME/a/../../outside' \
+        '$HOME/a/..' \
+        '$HOME/./a' \
+        '$HOME/a/.' \
+        '$HOME/.ok' \
+        '$HOME/..hidden-but-fine'
+    run manifest_install_paths_plugin_data_dirs
+    [ "${#lines[@]}" -eq 2 ]
+    [ "${lines[0]}" = "$HOME/.ok" ]
+    [ "${lines[1]}" = "$HOME/..hidden-but-fine" ]
 }
 
-@test "data_dirs() no longer hardcodes ~/.manifest-agent when no plugin declares it" {
-    # No .data-dirs files written — output must not contain the legacy hardcode.
-    mkdir -p "$MANIFEST_CLI_CLOUD_DIR/cli-plugins"
-    run manifest_install_paths_data_dirs
+@test "drops a path holding a tab, which the uninstall plan's lines cannot carry" {
+    _write_manifest "cloud/x.data-dirs" "\$HOME/a"$'\t'"b" '$HOME/.ok'
+    run manifest_install_paths_plugin_data_dirs
+    [ "${#lines[@]}" -eq 1 ]
+    [ "${lines[0]}" = "$HOME/.ok" ]
+}
+
+# Nothing sweeps plugin data: the cache list is Manifest's own scratch, and
+# uninstall decides plugin data in its state plan (kept unless --purge).
+@test "no list mixes plugin data with the cache directories" {
+    _write_manifest "cloud/agent.data-dirs" '$HOME/.manifest-agent'
+    refute declare -F manifest_install_paths_data_dirs
+    run manifest_install_paths_cache_dirs
+    [ "$status" -eq 0 ]
     refute grep -qx "$HOME/.manifest-agent" <<<"$output"
 }

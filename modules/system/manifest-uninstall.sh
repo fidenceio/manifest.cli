@@ -60,9 +60,16 @@ _manifest_uninstall_binary_is_owned() {
     local resolved_binary
     resolved_binary="$(_manifest_uninstall_resolve_path "$binary_path")"
 
+    # Only a directory that is itself Manifest's vouches for what is in it: the
+    # state root, or one the ownership check accepts. Every listed directory
+    # used to count, so with MANIFEST_CLI_INSTALL_DIR naming a folder the run
+    # refused, an unrelated `manifest` inside it was removed (TRACKER §3 (ii)).
     local install_location resolved_location
     while IFS= read -r install_location; do
         [ -n "$install_location" ] || continue
+        manifest_install_paths_is_state_root "$install_location" \
+            || manifest_install_paths_is_owned_install_dir "$install_location" \
+            || continue
         resolved_location="$(_manifest_uninstall_resolve_path "$install_location")"
         case "$resolved_binary" in
             "$resolved_location"/*)
@@ -139,16 +146,28 @@ _manifest_uninstall_print_artifact_plan() {
         found=1
     fi
 
-    local location binary data_dir profile_file action path reason
+    local location binary data_dir profile_file action path reason foreign entry
     for location in "${install_locations[@]}"; do
         # The state root is taken entry by entry below, never removed whole.
         # Under any spelling: a trailing slash or a link to it is the same
         # folder, and an exact string compare let those through (steward r1 F1).
         manifest_install_paths_is_state_root "$location" && continue
         # Say in the preview what the apply will do: a directory that is not a
-        # Manifest install is refused there, so it is not promised here.
+        # Manifest install is refused there, so it is not promised here, and a
+        # directory that holds other things too loses only the installer's
+        # entries.
         if manifest_install_paths_is_owned_install_dir "$location"; then
-            echo "${indent}Would remove installation directory: $location"
+            foreign=""
+            manifest_install_paths_install_dir_goes_whole "$location" \
+                || foreign="$(manifest_install_paths_install_dir_foreign_names "$location")"
+            if [ -z "$foreign" ]; then
+                echo "${indent}Would remove installation directory: $location"
+            else
+                while IFS= read -r entry; do
+                    [ -n "$entry" ] && echo "${indent}Would remove: $entry (installed runtime)"
+                done < <(manifest_install_paths_install_dir_owned_entries "$location")
+                echo "${indent}Would keep: $location (it also holds what Manifest did not install: $foreign)"
+            fi
         else
             echo "${indent}Would refuse installation directory: $location ($(manifest_install_paths_install_dir_refusal_reason "$location"); left untouched, and the run exits non-zero)"
         fi
@@ -170,13 +189,15 @@ _manifest_uninstall_print_artifact_plan() {
         esac
         found=1
     done < <(manifest_install_paths_uninstall_state_plan "$purge")
+    # Manifest's own scratch and cache. What a plugin declares as its data is
+    # in the plan above, kept unless --purge.
     while IFS= read -r data_dir; do
         [ -n "$data_dir" ] || continue
         if [ -d "$data_dir" ]; then
-            echo "${indent}Would remove data directory: $data_dir"
+            echo "${indent}Would remove cache directory: $data_dir"
             found=1
         fi
-    done < <(manifest_install_paths_data_dirs)
+    done < <(manifest_install_paths_cache_dirs)
     while IFS= read -r profile_file; do
         [ -n "$profile_file" ] || continue
         if [ -f "$profile_file" ] && grep -q -E "$profile_regex" "$profile_file"; then
@@ -258,6 +279,21 @@ remove_installation_directory() {
             *) return 1 ;;
         esac
         echo "Removing installation directory: $install_dir"
+        # A directory a variable named is emptied of the installer's entries
+        # and goes only when nothing else is left in it; the legacy location,
+        # which the installer made itself, goes whole.
+        if ! manifest_install_paths_install_dir_goes_whole "$install_dir"; then
+            if manifest_install_paths_install_dir_apply "$install_dir"; then
+                if [ -d "$install_dir" ]; then
+                    echo "📌 Installation directory kept, with what Manifest did not install: $install_dir"
+                else
+                    echo "✅ Installation directory removed: $install_dir"
+                fi
+                return 0
+            fi
+            echo "❌ Failed to remove installation directory: $install_dir"
+            return 1
+        fi
         if rm -rf "$install_dir"; then
             echo "✅ Installation directory removed: $install_dir"
             return 0
@@ -315,12 +351,12 @@ remove_completion_file() {
     return 1
 }
 
-# The runtime in the state root, the user's state, the configuration files and
-# the cache directories. The first three are one shared plan
-# (manifest_install_paths_uninstall_state_plan): the runtime goes, the state
-# and configuration stay unless $2 is "true" (--purge), and nothing git tracks
-# is removed. Returns the number of paths refused or not removed, so the
-# caller can exit non-zero.
+# The runtime in the state root, the user's state, the configuration files,
+# what plugins declare as their data, and the cache directories. All but the
+# last are one shared plan (manifest_install_paths_uninstall_state_plan): the
+# runtime goes, the state, configuration and plugin data stay unless $2 is
+# "true" (--purge), and nothing git tracks is removed. Returns the number of
+# paths refused or not removed, so the caller can exit non-zero.
 cleanup_config_files() {
     local skip_confirmations="${1:-false}"
     local purge="${2:-false}"
@@ -348,21 +384,21 @@ cleanup_config_files() {
     while IFS= read -r data_dir; do
         [ -n "$data_dir" ] || continue
         if [ -d "$data_dir" ]; then
-            if ! manifest_install_paths_assert_destructive_target_safe "$data_dir" "rm data-dir"; then
+            if ! manifest_install_paths_assert_destructive_target_safe "$data_dir" "rm cache-dir"; then
                 continue
             fi
-            echo "Removing data directory: $data_dir"
+            echo "Removing cache directory: $data_dir"
             if rm -rf "$data_dir"; then
-                echo "✅ Data directory removed: $data_dir"
+                echo "✅ Cache directory removed: $data_dir"
                 ((cleaned+=1))
             else
-                echo "❌ Failed to remove data directory: $data_dir"
+                echo "❌ Failed to remove cache directory: $data_dir"
             fi
         fi
-    done < <(manifest_install_paths_data_dirs)
+    done < <(manifest_install_paths_cache_dirs)
 
     if [ $cleaned -eq 0 ]; then
-        echo "No cache or plugin data directories found to clean up"
+        echo "No cache directories found to clean up"
     fi
     return "$problems"
 }

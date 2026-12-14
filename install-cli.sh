@@ -1904,6 +1904,19 @@ EOF
         else
             print_status "📦 Homebrew not available — installing from this source tree"
         fi
+        # A custom MANIFEST_CLI_INSTALL_LOCATION is refused before anything is
+        # written. The runtime was staged under the named directory while the
+        # `current` link was made in the state root, and the command link reads
+        # the state root: on a fresh machine the install failed on a dangling
+        # link, and over an existing install it exited 0 having left a stray
+        # runtime in the named directory and the old one running (TRACKER §3
+        # (vi)). The state root is the one place a source install goes.
+        if ! manifest_install_paths_is_state_root "$MANIFEST_CLI_INSTALL_LOCATION"; then
+            print_error "❌ MANIFEST_CLI_INSTALL_LOCATION names $MANIFEST_CLI_INSTALL_LOCATION."
+            print_error "   This installer installs to $(manifest_install_paths_global_state_dir) only; a custom location is not supported."
+            print_error "   Unset MANIFEST_CLI_INSTALL_LOCATION and run it again. Nothing was written."
+            exit 1
+        fi
         # Converge on a single channel: a Homebrew-managed copy would otherwise
         # shadow (or be shadowed by) this source build depending on PATH order.
         # Remove it now so the switch to source is clean — the mirror of the brew

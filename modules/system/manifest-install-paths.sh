@@ -416,27 +416,29 @@ manifest_install_paths_holds_state_root() {
 #                                                    (its `current` link is made
 #                                                    in the state root, not here)
 #   <dir>/modules/core/manifest-core.sh              earlier, flat
-#   <dir>/manifest.config.global.yaml                the state root's own config,
-#                                                    which outlives a runtime
-#                                                    tree never finished or
-#                                                    already half removed
 #
-# A directory with a `.git` entry in it (a directory, a file or a link) is not
-# an install, whatever else it contains. A checkout of the Manifest source
-# carries the flat layout exactly, and scripts/manifest-cli-wrapper.sh reads
-# MANIFEST_CLI_INSTALL_DIR as a CLI root, so a contributor who points that
-# variable at their checkout would otherwise have it removed, `.git` and
-# uncommitted work included. No installer writes a `.git`: install-cli.sh
-# copies a named list of folders and the formula installs `Dir["*"]`, which
-# skips dot entries. The legacy location is held to the same test. The state
-# root, under any spelling, and any directory that holds it are never owned:
-# the state root is never removed whole, because the uninstall plan below
-# takes it entry by entry and keeps the user's state and a `.git`. Callers
-# skip it with manifest_install_paths_is_state_root; this refusal is what
-# stops a spelling they missed. A directory git reports as tracked is refused
-# too (rule 2 below). One limit is known: a work tree whose git directory is
-# kept elsewhere has no `.git` entry to see, and git run inside it cannot find
-# its repository either (TRACKER §3 (v)).
+# A file named manifest.config.global.yaml is not evidence. It was accepted
+# for the state root, whose configuration outlives a runtime tree never
+# finished or half removed; the state root is no longer removed whole, so the
+# only directory the name still vouched for was somebody else's: a project
+# folder holding a file of that name was removed with exit 0 (TRACKER §3 (iv)).
+#
+# A directory that is a working copy is not an install, whatever else it
+# contains (manifest_install_paths_checkout_entry). A checkout of the Manifest
+# source carries the flat layout exactly, and scripts/manifest-cli-wrapper.sh
+# reads MANIFEST_CLI_INSTALL_DIR as a CLI root, so a contributor who points
+# that variable at their checkout would otherwise have it removed, `.git` and
+# uncommitted work included. The legacy location is held to the same test.
+# The state root, under any spelling, and any directory that holds it are
+# never owned: the state root is never removed whole, because the uninstall
+# plan below takes it entry by entry and keeps the user's state and a `.git`.
+# Callers skip it with manifest_install_paths_is_state_root; this refusal is
+# what stops a spelling they missed. A directory git reports as tracked is
+# refused too (rule 2 below).
+#
+# Owned is not "all of it is ours". The evidence says Manifest wrote something
+# here, so a directory named by a variable is emptied of the installer's own
+# entries and never removed whole (manifest_install_paths_install_dir_apply).
 #
 # This is the one copy of the evidence. modules/system/manifest-uninstall.sh
 # calls it always; uninstall-cli.sh calls it whenever this module is loaded,
@@ -449,14 +451,13 @@ manifest_install_paths_is_owned_install_dir() {
     if manifest_install_paths_git_tracked_reason "$dir" >/dev/null; then
         return 1
     fi
-    if [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
+    if manifest_install_paths_checkout_entry "$dir" >/dev/null; then
         return 1
     fi
     [ "$dir" = "$(manifest_install_paths_legacy_install_dir)" ] && return 0
     for marker in \
         "current/modules/core/manifest-core.sh" \
-        "modules/core/manifest-core.sh" \
-        "manifest.config.global.yaml"; do
+        "modules/core/manifest-core.sh"; do
         [ -e "$dir/$marker" ] && return 0
     done
     for marker in "$dir"/runtime/*/modules/core/manifest-core.sh; do
@@ -465,20 +466,144 @@ manifest_install_paths_is_owned_install_dir() {
     return 1
 }
 
+# The entry directly in $1 that marks it as a working copy, printed; fails
+# when it has none. No installer writes any of these: install-cli.sh copies a
+# named list of folders, and the formula installs `Dir["*"]`, which skips dot
+# entries.
+#
+# The first group is a version-control system's own entry (a directory, a file
+# or a link). Only `.git` was looked for, so a Manifest checkout under jj was
+# removed (TRACKER §3 (v)).
+#
+# The second group is what a copy of a source tree carries and an install
+# never does. It is how a work tree whose git directory is kept elsewhere
+# (`--git-dir` with `--work-tree`) is recognised: it has no `.git` entry, and
+# git run inside it cannot find its repository, so rule 2 cannot see it
+# either. A tree with neither group and the Manifest payload in it is taken
+# for an install; that much cannot be told apart from here.
+manifest_install_paths_checkout_entry() {
+    local dir="${1:-}" name
+    [ -n "$dir" ] || return 1
+    for name in .git .jj .hg .svn .bzr .sl .pijul _darcs .fslckout _FOSSIL_ CVS \
+                .gitignore .gitattributes .github; do
+        if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
+            printf '%s\n' "$name"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Why manifest_install_paths_is_owned_install_dir refused $1, as a clause for a
-# message. The two refusals are different facts and a contributor reading "no
+# message. The refusals are different facts and a contributor reading "no
 # payload found" about a checkout that plainly has one cannot act on it.
 manifest_install_paths_install_dir_refusal_reason() {
-    local dir="${1:-}" tracked
+    local dir="${1:-}" tracked entry
     if manifest_install_paths_holds_state_root "$dir"; then
         printf '%s\n' "it is or holds $(manifest_install_paths_global_state_dir), which uninstall takes entry by entry and never removes whole"
-    elif [ -e "$dir/.git" ] || [ -L "$dir/.git" ]; then
-        printf '%s\n' "it holds a .git, so it is a source checkout and not an install"
+    elif entry="$(manifest_install_paths_checkout_entry "$dir")"; then
+        printf '%s\n' "it holds a $entry, so it is a source checkout and not an install"
     elif tracked="$(manifest_install_paths_git_tracked_reason "$dir")"; then
         printf '%s\n' "$tracked"
     else
         printf '%s\n' "no Manifest payload found, and it is not a canonical install location"
     fi
+}
+
+# --- Uninstall: an install directory named by a variable --------------------
+#
+# MANIFEST_CLI_INSTALL_LOCATION / MANIFEST_CLI_INSTALL_DIR can name any
+# directory, and the payload in it proves only that Manifest wrote something
+# there. Removed whole, a folder that also held another tool's files lost
+# them with exit 0 (TRACKER §3, found 2026-12-13 while closing the uninstall
+# remainders). So such a directory is emptied of the installer's own entries
+# and removed only when nothing else is left in it. The legacy location is the
+# exception: the installer made that directory itself, so it goes whole.
+
+# True when $1 is removed whole and not entry by entry.
+manifest_install_paths_install_dir_goes_whole() {
+    [ "${1:-}" = "$(manifest_install_paths_legacy_install_dir)" ]
+}
+
+# The installer's own entries present in directory $1, as full paths, one per
+# line: the versioned runtime and its link, and the flat payload only when the
+# flat layout's marker is there. A folder named `docs` beside a versioned
+# runtime is not the installer's.
+manifest_install_paths_install_dir_owned_entries() {
+    local dir="${1:-}" name
+    local -a names=(runtime current current.new)
+    [ -n "$dir" ] && [ -d "$dir" ] || return 0
+    if [ -e "$dir/modules/core/manifest-core.sh" ]; then
+        names+=(modules docs examples completions VERSION)
+    fi
+    for name in "${names[@]}"; do
+        if [ -e "$dir/$name" ] || [ -L "$dir/$name" ]; then
+            printf '%s\n' "$dir/$name"
+        fi
+    done
+}
+
+# The names of the entries in $1 that the installer did not write, on one
+# line, separated by ", ". Empty when there are none. For a message only: a
+# tab or a newline in a name is shown as `?`, and nothing acts on this list.
+manifest_install_paths_install_dir_foreign_names() {
+    local dir="${1:-}" entry name owned out=""
+    [ -n "$dir" ] && [ -d "$dir" ] || return 0
+    owned="$(manifest_install_paths_install_dir_owned_entries "$dir")"
+    for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case $'\n'"$owned"$'\n' in *$'\n'"$entry"$'\n'*) continue ;; esac
+        name="${entry##*/}"
+        name="${name//$'\t'/?}"; name="${name//$'\n'/?}"
+        out="${out:+$out, }$name"
+    done
+    printf '%s' "$out"
+}
+
+# Empty directory $1 of the installer's entries, and remove it when nothing
+# else is left in it. The caller has already established that $1 is owned.
+# $2 is "yes" to try `sudo` first, as uninstall-cli.sh does under /usr/local
+# and /opt. Prints one line per path: "Removed <path>", "Skipped <path>
+# (sandbox guard)", "Could not remove <path>", and "Kept <dir>: …" when other
+# entries keep the directory. Returns the number of entries not removed,
+# capped at 255; a sandbox skip and a kept directory are not counted.
+manifest_install_paths_install_dir_apply() {
+    local dir="${1:-}" privileged="${2:-no}" entry rc problems=0 foreign
+    [ -n "$dir" ] && [ -d "$dir" ] || return 0
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        rc=0
+        manifest_install_paths_assert_destructive_target_safe "$entry" "rm install-entry" || rc=$?
+        if [ "$rc" -eq 3 ]; then
+            echo "Skipped $entry (sandbox guard); left untouched"
+            continue
+        elif [ "$rc" -ne 0 ]; then
+            echo "Could not remove $entry (refused by the destructive-target guard)"
+            problems=$((problems + 1))
+            continue
+        fi
+        if [ "$privileged" = "yes" ]; then
+            sudo rm -rf "$entry" 2>/dev/null || rm -rf "$entry" 2>/dev/null
+        else
+            rm -rf "$entry" 2>/dev/null
+        fi
+        if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
+            echo "Removed $entry"
+        else
+            echo "Could not remove $entry"
+            problems=$((problems + 1))
+        fi
+    done < <(manifest_install_paths_install_dir_owned_entries "$dir")
+    foreign="$(manifest_install_paths_install_dir_foreign_names "$dir")"
+    if [ -n "$foreign" ]; then
+        echo "Kept $dir: it also holds what Manifest did not install ($foreign)"
+    elif [ -z "$(manifest_install_paths_install_dir_owned_entries "$dir")" ]; then
+        if { [ "$privileged" = "yes" ] && sudo rmdir "$dir" 2>/dev/null; } || rmdir "$dir" 2>/dev/null; then
+            echo "Removed $dir (empty)"
+        fi
+    fi
+    [ "$problems" -gt 255 ] && problems=255
+    return "$problems"
 }
 
 # --- Uninstall: the runtime goes, the user's state stays -------------------
@@ -661,11 +786,54 @@ manifest_install_paths_uninstall_state_plan() {
             printf 'remove\t%s\t%s\n' "$config" "configuration (--purge)"
         fi
     done < <(manifest_install_paths_config_files)
+    # What a plugin declares as its data. It is the user's state like the rest
+    # (rule 1), and until it joined this plan both uninstall paths removed it
+    # by default behind the sandbox guard alone: a declaration naming
+    # ~/Documents had that folder removed with exit 0 (TRACKER §3 (i)). Kept
+    # unless --purge; under --purge a path that leaves the home folder through
+    # a link, is the home folder, holds the state root, or is tracked by git
+    # is refused. An entry inside the state root is decided above with the
+    # state root's entries.
+    local data declared_in physical home_physical
+    home_physical="$(manifest_install_paths_physical_dir "$HOME")"
+    while IFS=$'\t' read -r data declared_in; do
+        [ -n "$data" ] || continue
+        [ -e "$data" ] || [ -L "$data" ] || continue
+        case "$data" in "$state"|"$state"/*) continue ;; esac
+        if [ -n "$keep_path" ] && [ "$data" = "$keep_path" ]; then
+            printf 'keep\t%s\t%s\n' "$data" "removal declined"
+            continue
+        fi
+        if [ "$purge" != "true" ]; then
+            printf 'keep\t%s\t%s\n' "$data" "plugin data declared in $declared_in; removed only with --purge"
+            continue
+        fi
+        if [ -d "$data" ] && [ ! -L "$data" ]; then
+            physical="$(manifest_install_paths_physical_dir "$data")"
+        else
+            physical="$(manifest_install_paths_physical_dir "${data%/*}")/${data##*/}"
+        fi
+        case "$physical" in
+            "$home_physical"/*) ;;
+            *)
+                printf 'refuse\t%s\t%s\n' "$data" "it is declared in $declared_in but resolves to $physical, which is not inside your home folder"
+                continue
+                ;;
+        esac
+        if [ -d "$data" ] && manifest_install_paths_holds_state_root "$data"; then
+            printf 'refuse\t%s\t%s\n' "$data" "it is declared in $declared_in but holds $state"
+        elif reason_tracked="$(manifest_install_paths_git_tracked_reason "$data")"; then
+            printf 'refuse\t%s\t%s\n' "$data" "$reason_tracked"
+        else
+            printf 'remove\t%s\t%s\n' "$data" "plugin data declared in $declared_in (--purge)"
+        fi
+    done < <(_manifest_install_paths_plugin_data_declarations)
 }
 
 # True when the plan may name $1 for removal: a direct entry of the state root
-# $2, or one of the configuration files. The apply removes nothing else,
-# whatever a plan line says (TRACKER §3, steward r1 F4).
+# $2, one of the configuration files, or a path a plugin declares as its data.
+# The apply removes nothing else, whatever a plan line says (TRACKER §3,
+# steward r1 F4).
 _manifest_install_paths_uninstall_state_may_remove() {
     local path="${1:-}" state="${2:-}" name config
     [ -n "$path" ] && [ -n "$state" ] || return 1
@@ -677,6 +845,9 @@ _manifest_install_paths_uninstall_state_may_remove() {
     while IFS= read -r config; do
         [ -n "$config" ] && [ "$path" = "$config" ] && return 0
     done < <(manifest_install_paths_config_files)
+    while IFS= read -r config; do
+        [ -n "$config" ] && [ "$path" = "$config" ] && return 0
+    done < <(manifest_install_paths_plugin_data_dirs)
     return 1
 }
 
@@ -701,7 +872,7 @@ manifest_install_paths_uninstall_state_apply() {
                 ;;
             remove)
                 if ! _manifest_install_paths_uninstall_state_may_remove "$path" "$state"; then
-                    echo "Refused $path: it is not an entry of $state or a Manifest configuration file; left untouched"
+                    echo "Refused $path: it is not an entry of $state, a Manifest configuration file or declared plugin data; left untouched"
                     problems=$((problems + 1))
                     continue
                 fi
@@ -809,30 +980,45 @@ manifest_make_scratch_path() {
     echo "$dir"
 }
 
-manifest_install_paths_data_dirs() {
-    manifest_install_paths_cache_dirs
-    manifest_install_paths_plugin_data_dirs
-}
-
 # Plugin-declared data dirs. Each cli-plugin under
 # ${MANIFEST_CLI_CLOUD_DIR:-$HOME/.manifest-cloud}/cli-plugins/ may ship a
 # sibling <name>.data-dirs file listing absolute paths it owns at runtime, so
-# uninstall sweeps plugin-owned state without hardcoding plugin internals.
+# uninstall can name plugin-owned state without hardcoding plugin internals.
 # Per-line format: absolute path; literal $HOME is the only allowed
-# substitution; '#' starts a comment; paths must resolve under $HOME/.
+# substitution; '#' starts a comment; paths must be under $HOME/, with no `.`
+# or `..` component (`$HOME/../other` passed the prefix test and named a
+# folder outside the home folder) and no tab.
+#
+# These are the user's state, not a cache: nothing sweeps them, and uninstall
+# decides each one in manifest_install_paths_uninstall_state_plan.
 manifest_install_paths_plugin_data_dirs() {
+    local path declared_in
+    while IFS=$'\t' read -r path declared_in; do
+        [ -n "$path" ] && printf '%s\n' "$path"
+    done < <(_manifest_install_paths_plugin_data_declarations)
+}
+
+# The same paths, each followed by a tab and the file that declares it, so
+# the uninstall plan can say who asked. A tab or a newline in the declaring
+# file's own path is shown as `?`.
+_manifest_install_paths_plugin_data_declarations() {
     [ -n "$HOME" ] || return 0
     local plugins_dir="${MANIFEST_CLI_CLOUD_DIR:-$HOME/.manifest-cloud}/cli-plugins"
     [ -d "$plugins_dir" ] || return 0
-    local manifest line path
+    local manifest line path shown
     while IFS= read -r manifest; do
+        shown="${manifest//$'\t'/?}"
         while IFS= read -r line || [ -n "$line" ]; do
             line="${line%%#*}"
             line="${line#"${line%%[![:space:]]*}"}"
             line="${line%"${line##*[![:space:]]}"}"
             [ -n "$line" ] || continue
             path="${line//\$HOME/$HOME}"
-            case "$path" in "$HOME"/*) echo "$path" ;; esac
+            case "$path" in
+                *$'\t'*) continue ;;
+                */./*|*/../*|*/.|*/..) continue ;;
+            esac
+            case "$path" in "$HOME"/*) printf '%s\t%s\n' "$path" "$shown" ;; esac
         done < "$manifest"
     done < <(find "$plugins_dir" -type f -name '*.data-dirs' 2>/dev/null | sort)
 }

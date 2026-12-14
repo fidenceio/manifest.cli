@@ -178,10 +178,10 @@ teardown() {
     local decoy="$decoy_dir/fake-config.yaml"
     echo "user_settings: keep-me" > "$decoy"
     manifest_install_paths_config_files() { printf '%s\n' "$decoy"; }
-    manifest_install_paths_data_dirs() { :; }
+    manifest_install_paths_cache_dirs() { :; }
     manifest_install_paths_user_global_config() { echo "$decoy_dir/__nonexistent__"; }
     export -f manifest_install_paths_config_files
-    export -f manifest_install_paths_data_dirs
+    export -f manifest_install_paths_cache_dirs
     export -f manifest_install_paths_user_global_config
     run cleanup_config_files true
     [ -f "$decoy" ]
@@ -189,7 +189,7 @@ teardown() {
     rm -rf "$decoy_dir"
 }
 
-@test "cleanup_config_files refuses data-dir rm against real-home-shaped target" {
+@test "cleanup_config_files refuses cache-dir rm against real-home-shaped target" {
     # shellcheck disable=SC1090
     source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
     local decoy_dir="/tmp/manifest-tripwire-data.$$"
@@ -197,10 +197,10 @@ teardown() {
     mkdir -p "$decoy_dir/fake-data-dir"
     echo "important data" > "$decoy_dir/fake-data-dir/keep.txt"
     manifest_install_paths_config_files() { :; }
-    manifest_install_paths_data_dirs() { printf '%s\n' "$decoy_dir/fake-data-dir"; }
+    manifest_install_paths_cache_dirs() { printf '%s\n' "$decoy_dir/fake-data-dir"; }
     manifest_install_paths_user_global_config() { echo "$decoy_dir/__nonexistent__"; }
     export -f manifest_install_paths_config_files
-    export -f manifest_install_paths_data_dirs
+    export -f manifest_install_paths_cache_dirs
     export -f manifest_install_paths_user_global_config
     run cleanup_config_files true
     [ -d "$decoy_dir/fake-data-dir" ]
@@ -444,18 +444,20 @@ EOF
 @test "ownership: positive control - each payload layout IS removed" {
     # shellcheck disable=SC1090
     source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
-    local current="$SCRATCH/custom-current" flat="$SCRATCH/custom-flat" state="$SCRATCH/custom-state"
+    local current="$SCRATCH/custom-current" flat="$SCRATCH/custom-flat"
     local runtime="$SCRATCH/custom-location"
-    mkdir -p "$current/current/modules/core" "$flat/modules/core" "$state"
+    mkdir -p "$current/current/modules/core" "$flat/modules/core"
     mkdir -p "$runtime/runtime/v1.2.3/modules/core"
     : > "$current/current/modules/core/manifest-core.sh"
     : > "$flat/modules/core/manifest-core.sh"
-    : > "$state/manifest.config.global.yaml"
-    # What install-cli.sh writes under a custom MANIFEST_CLI_INSTALL_LOCATION:
-    # the versioned runtime, with the `current` link made elsewhere.
+    # What install-cli.sh wrote under a custom MANIFEST_CLI_INSTALL_LOCATION
+    # before it refused one: the versioned runtime, with the `current` link
+    # made elsewhere.
     : > "$runtime/runtime/v1.2.3/modules/core/manifest-core.sh"
+    # A file named manifest.config.global.yaml is not a layout: that is
+    # tests/uninstall_owned_only.bats (TRACKER §3 (iv)).
     local dir
-    for dir in "$current" "$flat" "$state" "$runtime"; do
+    for dir in "$current" "$flat" "$runtime"; do
         run remove_installation_directory "$dir"
         [ "$status" -eq 0 ]
         [ ! -e "$dir" ]

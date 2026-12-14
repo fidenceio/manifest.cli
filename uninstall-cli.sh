@@ -43,6 +43,9 @@ REFUSED_STATE_PATHS=0
 # "nothing to do" — main() exits non-zero when this is non-empty so the run
 # cannot look clean while an env-var-derived target was left standing.
 REFUSED_INSTALL_DIRS=0
+# Directories named by a variable that were emptied of the installer's entries
+# and kept because something else is in them. They are meant to remain.
+KEPT_INSTALL_DIRS=()
 
 usage() {
     cat <<EOF
@@ -69,16 +72,20 @@ Artifacts considered:
               --purge
   - Install dirs: /usr/local/share/manifest-cli, plus any
               MANIFEST_CLI_INSTALL_DIR / MANIFEST_CLI_INSTALL_LOCATION
-              override — an override is removed only if it actually contains
-              a Manifest CLI payload; otherwise it is refused, named, and the
-              run exits non-zero
+              override — an override is touched only if it actually contains
+              a Manifest CLI payload and is not a source checkout; otherwise
+              it is refused, named, and the run exits non-zero. Only the
+              installer's own entries are removed from it; anything else in
+              it is kept, and so is the directory
   - Binaries: ~/.local/bin/manifest, /usr/local/bin/manifest,
               /opt/manifest-cli/bin/manifest, and any \`manifest\` on PATH
               that carries Manifest CLI markers
   - Config (kept unless --purge): ~/.manifestrc, ~/.manifest-cli.conf,
               ~/.config/manifest-cli
-  - Data: \$TMPDIR/manifest-cli, /tmp/manifest-cli, and any plugin-declared
-          dirs from <plugin>.data-dirs files under ~/.manifest-cloud/cli-plugins/
+  - Cache: \$TMPDIR/manifest-cli, /tmp/manifest-cli
+  - Plugin data (kept unless --purge): dirs declared in <plugin>.data-dirs
+          files under ~/.manifest-cloud/cli-plugins/. Under --purge a declared
+          path that leaves your home folder or that git tracks is refused
   - Shell completions: manual (~/.local/share, ~/.zsh) and Homebrew bash/zsh targets
   - Shell-profile entries: MANIFEST_* exports, manifest-cli PATH adds,
     source/. lines referencing manifest, in zsh/bash/profile rc files
@@ -120,10 +127,12 @@ if [ -f "$_UNINSTALL_CLI_PATHS_MOD" ]; then
         "$(manifest_install_paths_legacy_install_dir)"
     )
     while IFS= read -r _p; do [ -n "$_p" ] && BINARY_CANDIDATES+=("$_p"); done < <(manifest_install_paths_binary_candidates)
-    # The configuration files are not listed here: they are the user's, and
+    # The configuration files and what plugins declare as their data are not
+    # listed here: they are the user's, and
     # manifest_install_paths_uninstall_state_plan decides them with the state
     # folder (kept unless --purge, never removed while git tracks them).
-    while IFS= read -r _p; do [ -n "$_p" ] && DATA_DIRS+=("$_p"); done < <(manifest_install_paths_data_dirs)
+    # DATA_DIRS is Manifest's own scratch and cache.
+    while IFS= read -r _p; do [ -n "$_p" ] && DATA_DIRS+=("$_p"); done < <(manifest_install_paths_cache_dirs)
     while IFS= read -r _p; do [ -n "$_p" ] && SHELL_PROFILES+=("$_p"); done < <(manifest_install_paths_shell_profiles)
     PROFILE_LINE_REGEX="$(manifest_install_paths_profile_line_regex)"
     BREW_FORMULA="$(manifest_install_paths_homebrew_formula)"
@@ -152,26 +161,9 @@ else
         "${TMPDIR:-/tmp}/manifest-cli"
     )
     [ "/tmp/manifest-cli" != "${TMPDIR:-/tmp}/manifest-cli" ] && DATA_DIRS+=("/tmp/manifest-cli")
-    # Inline copy of manifest_install_paths_plugin_data_dirs from
-    # modules/system/manifest-install-paths.sh — keep in sync.
-    manifest_install_paths_plugin_data_dirs() {
-        [ -n "$HOME" ] || return 0
-        local plugins_dir="${MANIFEST_CLI_CLOUD_DIR:-$HOME/.manifest-cloud}/cli-plugins"
-        [ -d "$plugins_dir" ] || return 0
-        local manifest line path
-        while IFS= read -r manifest; do
-            while IFS= read -r line || [ -n "$line" ]; do
-                line="${line%%#*}"
-                line="${line#"${line%%[![:space:]]*}"}"
-                line="${line%"${line##*[![:space:]]}"}"
-                [ -n "$line" ] || continue
-                path="${line//\$HOME/$HOME}"
-                case "$path" in "$HOME"/*) echo "$path" ;; esac
-            done < "$manifest"
-        done < <(find "$plugins_dir" -type f -name '*.data-dirs' 2>/dev/null | sort)
-    }
-    while IFS= read -r _p; do [ -n "$_p" ] && DATA_DIRS+=("$_p"); done < <(manifest_install_paths_plugin_data_dirs)
-    unset _p
+    # What plugins declare as their data is the user's state. Deciding it
+    # needs the module's plan, so without the module it is left alone, like
+    # the state folder.
     SHELL_PROFILES=(
         "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.zsh_profile"
         "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"
@@ -210,6 +202,79 @@ else
         done < <(manifest_install_paths_uninstall_state_plan "${1:-false}")
         return "$problems"
     }
+    # The module's destructive-target guards. Every removal below calls one,
+    # and until they were defined here a run without the module printed
+    # "command not found" for each, removed nothing and exited 1 (TRACKER §3
+    # (iii)). They are the module's three functions, body for body:
+    # tests/uninstall_owned_only.bats compares the definitions, so a change to
+    # one that is not made to the other fails there.
+    manifest_install_paths_assert_destructive_target_safe() {
+        local path="$1"
+        local kind="${2:-rm}"
+
+        if [ -z "$path" ]; then
+            echo "manifest: refusing destructive ${kind}: empty target path" >&2
+            return 1
+        fi
+        case "$path" in
+            /|/Users|/Users/|/home|/home/|/usr|/usr/|/var|/var/|/etc|/etc/|/opt|/opt/|/private|/private/)
+                echo "manifest: refusing destructive ${kind}: system path '$path'" >&2
+                return 1
+                ;;
+        esac
+        if [ -n "${HOME:-}" ] && { [ "$path" = "$HOME" ] || [ "$path" = "$HOME/" ]; }; then
+            echo "manifest: refusing destructive ${kind}: target is \$HOME ('$HOME') itself" >&2
+            return 1
+        fi
+
+        local sandbox_root=""
+        if [ -n "${BATS_TEST_TMPDIR:-}" ]; then
+            sandbox_root="$BATS_TEST_TMPDIR"
+        elif manifest_install_paths_home_looks_sandboxed; then
+            sandbox_root="$HOME"
+        fi
+        if [ -n "$sandbox_root" ]; then
+            if [ "${MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE:-}" = "1" ]; then
+                echo "manifest: warning: destructive ${kind} on '$path' permitted by MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE=1" >&2
+                return 0
+            fi
+            case "$path" in
+                "$sandbox_root"/*) return 0 ;;
+            esac
+            if [ -n "${BATS_TEST_TMPDIR:-}" ]; then
+                echo "manifest: refusing destructive ${kind} on '$path': running under bats (BATS_TEST_TMPDIR=$BATS_TEST_TMPDIR) but target is not inside it." >&2
+                echo "manifest: this is the test sandbox tripwire. Sandbox your test by setting HOME under \$BATS_TEST_TMPDIR (see tests/helpers/setup.bash), or set MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE=1 to explicitly override." >&2
+            else
+                echo "manifest: refusing destructive ${kind} on '$path': HOME ('$HOME') looks like a temp/sandbox dir but target is outside it — real-system files left untouched." >&2
+                echo "manifest: sandbox tripwire — set MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE=1 to explicitly override." >&2
+            fi
+            return 3
+        fi
+
+        return 0
+    }
+    manifest_install_paths_home_looks_sandboxed() {
+        [ -n "${BATS_TEST_TMPDIR:-}" ] && return 0
+        local home="${HOME:-}"
+        [ -n "$home" ] || return 1
+        local tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
+        case "$home" in
+            "$tmp"/*|/tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) return 0 ;;
+        esac
+        return 1
+    }
+    manifest_install_paths_assert_destructive_brew_safe() {
+        local op="${1:-brew}"
+        if [ -n "${BATS_TEST_TMPDIR:-}" ] || manifest_install_paths_home_looks_sandboxed; then
+            if [ "${MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE:-}" = "1" ]; then
+                echo "manifest: warning: ${op} permitted by MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE=1 (sandboxed HOME / bats)" >&2
+                return 0
+            fi
+            echo "manifest: refusing ${op}: HOME ('${HOME:-}') looks like a temp/sandbox dir or running under bats — global brew left untouched. Set MANIFEST_CLI_ALLOW_DESTRUCTIVE_TEST_ESCAPE=1 to explicitly override." >&2
+            return 1
+        fi
+        return 0
+    }
 fi
 STATE_DIR="$(manifest_install_paths_global_state_dir)"
 
@@ -229,10 +294,23 @@ is_owned_binary() {
     done
     grep -a -E 'Manifest CLI|manifest-cli|MANIFEST_CLI' "$path" >/dev/null 2>&1 && return 0
     resolved="$(readlink -f "$path" 2>/dev/null || echo "$path")"
+    # Only a directory that is itself Manifest's vouches for what is in it.
+    # Every listed directory used to count, so an unrelated `manifest` under a
+    # directory this run refused was removed all the same (TRACKER §3 (ii)).
     for d in "${INSTALL_DIRS[@]}"; do
+        is_state_dir "$d" || is_owned_install_dir "$d" || continue
         case "$resolved" in "$d"/*) return 0 ;; esac
     done
     return 1
+}
+
+# True when install directory $1 goes whole: without the module (the list is
+# then the canonical pair), and for the legacy location, which the installer
+# made itself. A directory a variable named is emptied of the installer's own
+# entries instead, and kept when anything else is in it.
+install_dir_goes_whole() {
+    declare -F manifest_install_paths_install_dir_apply >/dev/null 2>&1 || return 0
+    manifest_install_paths_install_dir_goes_whole "$1"
 }
 
 # A directory may be recursively removed only if it is one of the two
@@ -423,10 +501,20 @@ print_plan() {
     brew_package_present && { echo "  brew uninstall $BREW_FORMULA"; found=1; }
     brew_tap_present     && { echo "  brew untap $BREW_TAP";          found=1; }
 
+    local foreign entry
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         if is_owned_install_dir "$f"; then
-            echo "  remove dir:        $f"
+            foreign=""
+            install_dir_goes_whole "$f" || foreign="$(manifest_install_paths_install_dir_foreign_names "$f")"
+            if [ -z "$foreign" ]; then
+                echo "  remove dir:        $f"
+            else
+                while IFS= read -r entry; do
+                    [ -n "$entry" ] && echo "  remove:            $entry (installed runtime)"
+                done < <(manifest_install_paths_install_dir_owned_entries "$f")
+                echo "  keep:              $f (it also holds what Manifest did not install: $foreign)"
+            fi
         else
             # Announce the refusal in the preview instead of promising a
             # removal that apply_plan will decline (SEC-009 / §3).
@@ -447,7 +535,7 @@ print_plan() {
         found=1
     done < <(manifest_install_paths_uninstall_state_plan "$PURGE")
     while IFS= read -r f; do [ -n "$f" ] && { echo "  remove binary:     $f"; found=1; }; done < <(found_binaries)
-    while IFS= read -r f; do [ -n "$f" ] && { echo "  remove data dir:   $f"; found=1; }; done < <(found_data_dirs)
+    while IFS= read -r f; do [ -n "$f" ] && { echo "  remove cache dir:  $f"; found=1; }; done < <(found_data_dirs)
     while IFS= read -r f; do [ -n "$f" ] && { echo "  remove completion: $f"; found=1; }; done < <(brew_completion_targets)
     while IFS= read -r f; do [ -n "$f" ] && { echo "  clean profile:     $f"; found=1; }; done < <(found_profile_files)
 
@@ -511,6 +599,17 @@ apply_plan() {
             continue
         fi
         privileged="no"; case "$f" in /usr/local/*|/opt/*) privileged="yes" ;; esac
+        if ! install_dir_goes_whole "$f"; then
+            # Named by a variable: only the installer's entries go, and the
+            # directory stays when anything else is in it.
+            local dir_problems=0
+            manifest_install_paths_install_dir_apply "$f" "$privileged" || dir_problems=$?
+            errors=$((errors + dir_problems))
+            if [ "$dir_problems" -eq 0 ] && [ -d "$f" ]; then
+                KEPT_INSTALL_DIRS+=("$f")
+            fi
+            continue
+        fi
         if remove_path "$f" "$privileged"; then
             print_success "Removed $f"
         else
@@ -627,7 +726,18 @@ verify_clean() {
         print_warning "Still present: Homebrew tap $BREW_TAP"
         remaining=$((remaining + 1))
     fi
-    while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_install_dirs)
+    # A directory kept because it holds what Manifest did not install is meant
+    # to remain, like a kept state path below.
+    local kept is_kept
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        is_kept=0
+        for kept in ${KEPT_INSTALL_DIRS[@]+"${KEPT_INSTALL_DIRS[@]}"}; do
+            [ "$kept" = "$f" ] && is_kept=1
+        done
+        [ "$is_kept" = "1" ] && continue
+        print_warning "Still present: $f"; remaining=$((remaining + 1))
+    done < <(found_install_dirs)
     while IFS= read -r f; do [ -n "$f" ] && { print_warning "Still present: $f"; remaining=$((remaining + 1)); }; done < <(found_binaries)
     # Kept and refused paths are meant to remain; only a path the plan still
     # says to remove is left over.
