@@ -1856,6 +1856,24 @@ EOF
         want_brew=false
     fi
 
+    # A source install to a custom location is refused before anything is
+    # installed, Docker Desktop included. The runtime was staged under the
+    # named directory while the `current` link was made in the state root, and
+    # the command link reads the state root: on a fresh machine the install
+    # failed on a dangling link, and over an existing install it exited 0
+    # having left a stray runtime in the named directory and the old one
+    # running (TRACKER §3 (vi)). The state root is the one place a source
+    # install goes. `manifest reinstall` passes the location on from
+    # MANIFEST_CLI_INSTALL_DIR or `install.dir`, so the message names all
+    # three.
+    if [ "$want_brew" != true ] && ! manifest_install_paths_is_state_root "$MANIFEST_CLI_INSTALL_LOCATION"; then
+        print_error "❌ The install location is set to $MANIFEST_CLI_INSTALL_LOCATION."
+        print_error "   This installer installs to $(manifest_install_paths_global_state_dir) only; a custom location is not supported."
+        print_error "   Unset MANIFEST_CLI_INSTALL_LOCATION and MANIFEST_CLI_INSTALL_DIR, remove install.dir from your"
+        print_error "   configuration if it is set there, and run it again. Manifest wrote nothing."
+        exit 1
+    fi
+
     # Docker install check comes after Homebrew so macOS has one clean path:
     # Homebrew first, Docker Desktop second, validation third.
     ensure_docker_installed
@@ -1903,19 +1921,6 @@ EOF
             print_status "📦 Existing source install detected — re-installing from this source tree (use --brew to switch to Homebrew)"
         else
             print_status "📦 Homebrew not available — installing from this source tree"
-        fi
-        # A custom MANIFEST_CLI_INSTALL_LOCATION is refused before anything is
-        # written. The runtime was staged under the named directory while the
-        # `current` link was made in the state root, and the command link reads
-        # the state root: on a fresh machine the install failed on a dangling
-        # link, and over an existing install it exited 0 having left a stray
-        # runtime in the named directory and the old one running (TRACKER §3
-        # (vi)). The state root is the one place a source install goes.
-        if ! manifest_install_paths_is_state_root "$MANIFEST_CLI_INSTALL_LOCATION"; then
-            print_error "❌ MANIFEST_CLI_INSTALL_LOCATION names $MANIFEST_CLI_INSTALL_LOCATION."
-            print_error "   This installer installs to $(manifest_install_paths_global_state_dir) only; a custom location is not supported."
-            print_error "   Unset MANIFEST_CLI_INSTALL_LOCATION and run it again. Nothing was written."
-            exit 1
         fi
         # Converge on a single channel: a Homebrew-managed copy would otherwise
         # shadow (or be shadowed by) this source build depending on PATH order.

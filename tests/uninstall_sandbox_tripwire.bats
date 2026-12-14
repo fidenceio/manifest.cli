@@ -446,9 +446,13 @@ EOF
     source "$TEST_REPO_ROOT/modules/system/manifest-uninstall.sh"
     local current="$SCRATCH/custom-current" flat="$SCRATCH/custom-flat"
     local runtime="$SCRATCH/custom-location"
-    mkdir -p "$current/current/modules/core" "$flat/modules/core"
+    # The versioned runtime with the installer's `current` link into it. A
+    # plain folder named `current` is not a layout either: that too is
+    # tests/uninstall_owned_only.bats.
+    mkdir -p "$current/runtime/v1.2.3/modules/core" "$flat/modules/core"
     mkdir -p "$runtime/runtime/v1.2.3/modules/core"
-    : > "$current/current/modules/core/manifest-core.sh"
+    : > "$current/runtime/v1.2.3/modules/core/manifest-core.sh"
+    ln -s runtime/v1.2.3 "$current/current"
     : > "$flat/modules/core/manifest-core.sh"
     # What install-cli.sh wrote under a custom MANIFEST_CLI_INSTALL_LOCATION
     # before it refused one: the versioned runtime, with the `current` link

@@ -407,7 +407,6 @@ manifest_install_paths_holds_state_root() {
 #
 # The evidence is the payload, not a sentinel file: a sentinel would exist only
 # in installs made after it was introduced. The layouts accepted:
-#   <dir>/current/modules/core/manifest-core.sh      state root, current link
 #   <dir>/runtime/<name>/modules/core/...            what install-cli.sh writes
 #                                                    (it names them v<X>; any
 #                                                    name is accepted)
@@ -416,6 +415,13 @@ manifest_install_paths_holds_state_root() {
 #                                                    (its `current` link is made
 #                                                    in the state root, not here)
 #   <dir>/modules/core/manifest-core.sh              earlier, flat
+# <dir>/current/modules/core/manifest-core.sh is not one of them. It is the
+# state root's layout, and the state root never reaches this test's markers.
+# In a directory named by a variable the installer's `current` is a link into
+# runtime/, which the runtime layout already proves; a plain folder of that
+# name is not the installer's, and the removal does not take one
+# (manifest_install_paths_install_dir_owned_entries), so the evidence and the
+# removal agree.
 #
 # A file named manifest.config.global.yaml is not evidence. It was accepted
 # for the state root, whose configuration outlives a runtime tree never
@@ -448,18 +454,14 @@ manifest_install_paths_is_owned_install_dir() {
     [ -n "$dir" ] && [ -d "$dir" ] || return 1
     manifest_install_paths_holds_state_root "$dir" && return 1
     # Nothing a repository tracks is removed (FLEET_MANAGER_DESIGN.md, rule 2).
-    if manifest_install_paths_git_tracked_reason "$dir" >/dev/null; then
+    if _manifest_install_paths_install_dir_tracked_reason "$dir" >/dev/null; then
         return 1
     fi
     if manifest_install_paths_checkout_entry "$dir" >/dev/null; then
         return 1
     fi
     [ "$dir" = "$(manifest_install_paths_legacy_install_dir)" ] && return 0
-    for marker in \
-        "current/modules/core/manifest-core.sh" \
-        "modules/core/manifest-core.sh"; do
-        [ -e "$dir/$marker" ] && return 0
-    done
+    [ -e "$dir/modules/core/manifest-core.sh" ] && return 0
     for marker in "$dir"/runtime/*/modules/core/manifest-core.sh; do
         [ -e "$marker" ] && return 0
     done
@@ -503,11 +505,25 @@ manifest_install_paths_install_dir_refusal_reason() {
         printf '%s\n' "it is or holds $(manifest_install_paths_global_state_dir), which uninstall takes entry by entry and never removes whole"
     elif entry="$(manifest_install_paths_checkout_entry "$dir")"; then
         printf '%s\n' "it holds a $entry, so it is a source checkout and not an install"
-    elif tracked="$(manifest_install_paths_git_tracked_reason "$dir")"; then
+    elif tracked="$(_manifest_install_paths_install_dir_tracked_reason "$dir")"; then
         printf '%s\n' "$tracked"
     else
         printf '%s\n' "no Manifest payload found, and it is not a canonical install location"
     fi
+}
+
+# manifest_install_paths_git_tracked_reason for an install directory: asked of
+# $1 as named, and of the directory it resolves to. A name that is a symbolic
+# link is, to git, an entry in the link's parent; asked only that way, a link
+# to a folder inside a repository read as untracked, and the entry-by-entry
+# removal then deleted tracked files through the link, exit 0 (TRACKER §3,
+# found by the 2026-12-13 review).
+_manifest_install_paths_install_dir_tracked_reason() {
+    local dir="${1:-}" physical
+    manifest_install_paths_git_tracked_reason "$dir" && return 0
+    physical="$(manifest_install_paths_physical_dir "$dir")"
+    [ "$physical" != "$dir" ] || return 1
+    manifest_install_paths_git_tracked_reason "$physical"
 }
 
 # --- Uninstall: an install directory named by a variable --------------------
@@ -526,13 +542,23 @@ manifest_install_paths_install_dir_goes_whole() {
 }
 
 # The installer's own entries present in directory $1, as full paths, one per
-# line: the versioned runtime and its link, and the flat payload only when the
-# flat layout's marker is there. A folder named `docs` beside a versioned
-# runtime is not the installer's.
+# line: the versioned runtime, a `current` or `current.new` that is a link
+# into that runtime, and the flat payload only when the flat layout's marker
+# is there. A folder named `docs` beside a versioned runtime is not the
+# installer's, and neither is a `current` that is a folder or a link to
+# somewhere else: the installer links `current` in the state root, so in a
+# directory named by a variable only its own link shape is taken.
 manifest_install_paths_install_dir_owned_entries() {
-    local dir="${1:-}" name
-    local -a names=(runtime current current.new)
+    local dir="${1:-}" name target
+    local -a names=(runtime)
     [ -n "$dir" ] && [ -d "$dir" ] || return 0
+    for name in current current.new; do
+        [ -L "$dir/$name" ] || continue
+        target="$(readlink "$dir/$name" 2>/dev/null)" || continue
+        case "$target" in
+            runtime/*|"$dir"/runtime/*) names+=("$name") ;;
+        esac
+    done
     if [ -e "$dir/modules/core/manifest-core.sh" ]; then
         names+=(modules docs examples completions VERSION)
     fi

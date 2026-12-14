@@ -59,6 +59,11 @@ Your configuration and state are kept: the global configuration, audit log,
 trust records and rate-limit state in ~/.manifest-cli, and the config files
 below. --purge removes them too. A path git reports as tracked is never removed.
 
+Run on its own, without modules/ beside it, this script cannot tell the
+installed CLI from your state or ask git what it tracks. It then removes the
+command and the caches only: ~/.manifest-cli is refused, plugin data is left
+alone, and the config files are kept, or refused under --purge.
+
 Options:
   --dry-run     Preview what would be removed and kept (default).
   -y, --yes     Apply the plan.
@@ -183,7 +188,10 @@ else
         for c in "${CONFIG_PATHS[@]}"; do
             [ -e "$c" ] || [ -L "$c" ] || continue
             if [ "$purge" = "true" ]; then
-                printf 'remove\t%s\t%s\n' "$c" "configuration (--purge)"
+                # Whether git tracks it is the module's check. Unchecked, a
+                # dotfiles repository lost its tracked configuration here.
+                printf 'refuse\t%s\t%s\n' "$c" \
+                    "modules/system/manifest-install-paths.sh is missing, so whether git tracks it cannot be checked"
             else
                 printf 'keep\t%s\t%s\n' "$c" "configuration; removed only with --purge"
             fi

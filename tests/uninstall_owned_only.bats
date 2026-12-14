@@ -187,7 +187,7 @@ assert_standalone_succeeded() {
     refute grep -qE "^refuse" <<<"$output"
 }
 
-@test "(i) the apply removes a plugin's declared folder only: a plan line naming another path is refused" {
+@test "(i) the removal allow-list admits a plugin's declared folder and no other path" {
     make_state_root
     mkdir -p "$HOME/.manifest-agent" "$HOME/victim"
     declare_plugin_data '$HOME/.manifest-agent'
@@ -505,8 +505,8 @@ setup_installer_tools() {
         bash "$TEST_REPO_ROOT/install-cli.sh" < /dev/null
     echo "$output"
     [ "$status" -eq 1 ]
-    grep -qF "MANIFEST_CLI_INSTALL_LOCATION names $HOME/custom" <<<"$output"
-    grep -qF "Nothing was written" <<<"$output"
+    grep -qF "The install location is set to $HOME/custom" <<<"$output"
+    grep -qF "Manifest wrote nothing" <<<"$output"
     [ ! -e "$HOME/custom" ]
     [ ! -e "$STATE" ]
     [ ! -e "$HOME/.local/bin/manifest" ]
@@ -522,4 +522,141 @@ setup_installer_tools() {
     [ "$status" -eq 0 ]
     [ -f "$STATE/current/modules/core/manifest-core.sh" ]
     [ -x "$HOME/.local/bin/manifest" ]
+}
+
+# =============================================================================
+# Found by the release's review: what the fixes above still let through
+# =============================================================================
+
+@test "review: a named directory that is a link into a folder git tracks is refused, on both paths" {
+    make_state_root
+    local repo="$HOME/proj"
+    flat_payload "$repo/vendor/mcli"
+    mkdir -p "$repo/vendor/mcli/docs"; echo tracked > "$repo/vendor/mcli/docs/d.md"
+    git init -q "$repo"
+    git -C "$repo" add -A
+    git -C "$repo" -c user.email=t@example.invalid -c user.name=t commit -qm init
+    ln -s "$repo/vendor/mcli" "$HOME/mcli-link"
+    # Presence control: named directly, the same folder is already refused.
+    # shellcheck disable=SC1090
+    source "$PATHS_MODULE"
+    run manifest_install_paths_is_owned_install_dir "$repo/vendor/mcli"
+    [ "$status" -ne 0 ]
+    run manifest_install_paths_is_owned_install_dir "$HOME/mcli-link"
+    [ "$status" -ne 0 ]
+    run manifest_install_paths_install_dir_refusal_reason "$HOME/mcli-link"
+    grep -qF "it is tracked by git" <<<"$output"
+
+    export MANIFEST_CLI_INSTALL_DIR="$HOME/mcli-link"
+    run_manifest uninstall --force -y
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -z "$(git -C "$repo" status --porcelain)" ]
+    run_standalone -y
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -z "$(git -C "$repo" status --porcelain)" ]
+    [ -f "$repo/vendor/mcli/modules/core/manifest-core.sh" ]
+}
+
+@test "review: uninstall-cli.sh alone with --purge refuses the configuration files it cannot check against git" {
+    mkdir -p "$SCRATCH/solo" "$HOME/.config/manifest-cli"
+    cp "$TEST_REPO_ROOT/uninstall-cli.sh" "$SCRATCH/solo/uninstall-cli.sh"
+    echo 'x=1' > "$HOME/.manifestrc"
+    echo 'y=1' > "$HOME/.config/manifest-cli/settings"
+    git init -q "$HOME"
+    git -C "$HOME" add .manifestrc .config
+    git -C "$HOME" -c user.email=t@example.invalid -c user.name=t commit -qm dotfiles
+    STANDALONE_SCRIPT="$SCRATCH/solo/uninstall-cli.sh" run_standalone --purge -y
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ -z "$(git -C "$HOME" status --porcelain -- .manifestrc .config)" ]
+    grep -qF "Refused $HOME/.manifestrc" <<<"$output"
+    grep -qF "Refused $HOME/.config/manifest-cli" <<<"$output"
+    # Without --purge the same files are kept, and that is not an error.
+    STANDALONE_SCRIPT="$SCRATCH/solo/uninstall-cli.sh" run_standalone -y
+    echo "$output"
+    assert_standalone_succeeded
+    grep -qF "Kept $HOME/.manifestrc" <<<"$output"
+}
+
+@test "review: in a named directory a current or current.new that is not the installer's link into runtime/ is kept" {
+    # shellcheck disable=SC1090
+    source "$PATHS_MODULE"
+    local dir="$SCRATCH/named"
+    mkdir -p "$dir/runtime/v1.0.0/modules/core" "$dir/current.new" "$SCRATCH/elsewhere"
+    printf '# runtime\n' > "$dir/runtime/v1.0.0/modules/core/manifest-core.sh"
+    echo mine > "$dir/current.new/mine.txt"
+    echo theirs > "$SCRATCH/elsewhere/f"
+    ln -s "$SCRATCH/elsewhere" "$dir/current"
+    run manifest_install_paths_install_dir_apply "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir/runtime" ]
+    [ -L "$dir/current" ]
+    [ "$(cat "$dir/current.new/mine.txt")" = "mine" ]
+    [ "$(cat "$SCRATCH/elsewhere/f")" = "theirs" ]
+    grep -qF "Kept $dir: it also holds what Manifest did not install (current, current.new)" <<<"$output"
+}
+
+@test "review: positive control - the installer's own current and current.new links go with the runtime, and the directory with them" {
+    # shellcheck disable=SC1090
+    source "$PATHS_MODULE"
+    local dir="$SCRATCH/named"
+    mkdir -p "$dir/runtime/v1.0.0/modules/core" "$dir/runtime/v1.0.1"
+    printf '# runtime\n' > "$dir/runtime/v1.0.0/modules/core/manifest-core.sh"
+    ln -s runtime/v1.0.0 "$dir/current"
+    ln -s "$dir/runtime/v1.0.1" "$dir/current.new"
+    run manifest_install_paths_install_dir_apply "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir" ] && [ ! -L "$dir/current" ]
+}
+
+@test "review: manifest uninstall removes the runtime from a named directory with a space in its name" {
+    make_state_root
+    local dir="$HOME/my tools"
+    mkdir -p "$dir/runtime/v1.0.0/modules/core"
+    printf '# runtime\n' > "$dir/runtime/v1.0.0/modules/core/manifest-core.sh"
+    export MANIFEST_CLI_INSTALL_DIR="$dir"
+    run_manifest uninstall --force -y
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir" ]
+}
+
+@test "review: the installer's refusal comes before its Docker step, and names every setting that can carry the location" {
+    setup_installer_tools
+    rm -f "$SCRATCH/tools/docker"
+    cd "$TEST_REPO_ROOT"
+    OSTYPE=linux-gnu run env HOME="$HOME" PATH="$INSTALLER_PATH" OSTYPE=linux-gnu \
+        MANIFEST_CLI_INSTALL_LOCATION="$HOME/custom" \
+        bash "$TEST_REPO_ROOT/install-cli.sh" --manual < /dev/null
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -qF "The install location is set to $HOME/custom" <<<"$output"
+    grep -qF "MANIFEST_CLI_INSTALL_DIR" <<<"$output"
+    grep -qF "install.dir" <<<"$output"
+    refute grep -qi "docker" <<<"$output"
+    [ ! -e "$HOME/custom" ] && [ ! -e "$STATE" ]
+}
+
+@test "review: a folder named current that holds modules is not evidence of an install; the installer's link into runtime/ is covered by the runtime" {
+    # shellcheck disable=SC1090
+    source "$PATHS_MODULE"
+    local plain="$SCRATCH/plain-current" linked="$SCRATCH/linked-current"
+    mkdir -p "$plain/current/modules/core" "$linked/runtime/v1.0.0/modules/core"
+    : > "$plain/current/modules/core/manifest-core.sh"
+    echo mine > "$plain/current/notes.txt"
+    : > "$linked/runtime/v1.0.0/modules/core/manifest-core.sh"
+    ln -s runtime/v1.0.0 "$linked/current"
+    run manifest_install_paths_is_owned_install_dir "$plain"
+    [ "$status" -ne 0 ]
+    run manifest_install_paths_is_owned_install_dir "$linked"
+    [ "$status" -eq 0 ]
+    # What the check calls an install, the removal empties: the two agree.
+    run manifest_install_paths_install_dir_apply "$linked"
+    [ "$status" -eq 0 ]
+    [ ! -e "$linked" ]
+    [ "$(cat "$plain/current/notes.txt")" = "mine" ]
 }

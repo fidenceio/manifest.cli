@@ -421,9 +421,13 @@ uninstall_manifest() {
     echo "Starting Manifest CLI uninstall process..."
     
     # Find all installation locations
-    local install_locations=($(find_installation_locations))
-    local cli_binaries=($(find_cli_binaries))
-    local completion_files=($(find_completion_files))
+    # One entry per line: a path with a space in it is one path. Split on
+    # whitespace, a directory named "my tools" became two that did not exist
+    # and its runtime was left behind with exit 0.
+    local -a install_locations=() cli_binaries=() completion_files=()
+    mapfile -t install_locations < <(find_installation_locations)
+    mapfile -t cli_binaries < <(find_cli_binaries)
+    mapfile -t completion_files < <(find_completion_files)
     local homebrew_installed=false
     if is_homebrew_installed; then
         homebrew_installed=true
