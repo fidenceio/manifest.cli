@@ -12,7 +12,20 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Uninstall leaves what Manifest did not install — the newest change; its release is the first CHANGELOG entry that mentions `plugin data`
+## The installer leaves your own pre-commit hook in place — the newest change; its release is the first CHANGELOG entry that mentions `pre-commit hook that is not Manifest's`
+
+- *What changed.* Run in a Git checkout that carries `.git-hooks/`, `install-cli.sh`
+  copied that folder's `pre-commit` over the hook already in place, keeping a
+  `.backup.<time>` copy beside it; when the hook was a link, the file it pointed to was
+  overwritten. It now replaces a hook only when it is an earlier copy of Manifest's own
+  (its header line reads `Manifest CLI Pre-Commit Hook`). Any other file, and any link,
+  is left as it was, and the installer says the shipped hook is not running.
+- *Who is affected.* Anyone who runs the installer inside a checkout of Manifest CLI, or
+  a fork of it, with a pre-commit hook of their own already in place.
+- *What to do.* Nothing, to keep your hook. To run the shipped hook instead:
+  `git config core.hooksPath .git-hooks`.
+
+## Uninstall leaves what Manifest did not install — its release is the first CHANGELOG entry that mentions `plugin data`
 
 Seven changes to `manifest uninstall`, `manifest reinstall` and `./uninstall-cli.sh`,
 and one to `install-cli.sh`. Each closes a case where a path that was not Manifest's was
