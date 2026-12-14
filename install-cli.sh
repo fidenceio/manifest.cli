@@ -1538,7 +1538,23 @@ install_git_hooks() {
         print_success "✅ Created git hooks directory"
     fi
 
-    # Backup existing hook if it exists
+    # A hook already at the target is replaced only when it is Manifest's own,
+    # which its header line says. Anything else is a contributor's check, or a
+    # link to one kept elsewhere that `cp` would write through. It is left as
+    # it was found, and the reader is told the shipped hook is not running.
+    if [ -e "$PRE_COMMIT_TARGET" ] || [ -L "$PRE_COMMIT_TARGET" ]; then
+        # The header is matched as a whole line: a hook that only names
+        # Manifest's in a comment is still the contributor's.
+        if [ -L "$PRE_COMMIT_TARGET" ] || ! grep -qxF '# Manifest CLI Pre-Commit Hook' "$PRE_COMMIT_TARGET" 2>/dev/null; then
+            print_warning "⚠️  A pre-commit hook that is not Manifest's is already at $PRE_COMMIT_TARGET"
+            print_warning "   It was left untouched, so the shipped hook is not running in this repository"
+            print_warning "   To run the shipped hook instead: git config core.hooksPath .git-hooks"
+            echo
+            return 0
+        fi
+    fi
+
+    # Back up an earlier copy of Manifest's hook before replacing it
     if [ -f "$PRE_COMMIT_TARGET" ]; then
         local BACKUP_FILE="$PRE_COMMIT_TARGET.backup.$(date +%Y%m%d_%H%M%S)"
         print_warning "⚠️  Existing pre-commit hook found"

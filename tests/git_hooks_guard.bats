@@ -333,6 +333,107 @@ _try_commit() {
     [ "$HOOK_STATUS" -ne 0 ]
 }
 
+# =============================================================================
+# install_git_hooks — a pre-commit hook that is not Manifest's is not replaced
+# =============================================================================
+#
+# The installer copied the shipped hook over whatever was at the target, on an
+# existence test alone. A backup was left beside it, but the contributor's own
+# check stopped running, and a target that was a link was written through to
+# the file it named. What decides is the hook's own header line, the same one
+# the installer already reads to verify its copy.
+
+# Type and permission bits as `ls -ld` prints them: the same ten characters on
+# macOS, GNU and BusyBox.
+_perm_bits() { ls -ld "$1" | cut -c1-10; }
+
+@test "installer leaves a pre-commit hook that is not Manifest's as it found it" {
+    _mk_installable_repo hooks_own
+    mkdir -p .git/hooks
+    printf '%s\n' '#!/bin/sh' '# the contributor wrote this one' 'exit 0' > .git/hooks/pre-commit
+    chmod 700 .git/hooks/pre-commit
+    local sum_before bits_before
+    sum_before="$(cksum < .git/hooks/pre-commit)"
+    bits_before="$(_perm_bits .git/hooks/pre-commit)"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ "$(cksum < .git/hooks/pre-commit)" = "$sum_before" ]
+    [ "$(_perm_bits .git/hooks/pre-commit)" = "$bits_before" ]
+    # Nothing was replaced, so there is nothing to have backed up.
+    local litter
+    litter="$(find .git/hooks -name 'pre-commit.backup.*')"
+    [ -z "$litter" ]
+    grep -q "left untouched" <<<"$output"
+    grep -q "core.hooksPath .git-hooks" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+}
+
+@test "installer does not write through a pre-commit link to a file kept elsewhere" {
+    _mk_installable_repo hooks_linked
+    mkdir -p .git/hooks "$SCRATCH/shared"
+    printf '%s\n' '#!/bin/sh' '# one hook, linked into several repositories' 'exit 0' \
+        > "$SCRATCH/shared/pre-commit-for-all"
+    chmod 755 "$SCRATCH/shared/pre-commit-for-all"
+    rm -f .git/hooks/pre-commit
+    ln -s "$SCRATCH/shared/pre-commit-for-all" .git/hooks/pre-commit
+    local sum_before
+    sum_before="$(cksum < "$SCRATCH/shared/pre-commit-for-all")"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ -L .git/hooks/pre-commit ]
+    [ "$(cksum < "$SCRATCH/shared/pre-commit-for-all")" = "$sum_before" ]
+    grep -q "left untouched" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+}
+
+@test "installer leaves a hook that only mentions Manifest's header in a comment" {
+    # The header is matched as a whole line, so a contributor's hook that
+    # names Manifest's in a comment is still the contributor's.
+    _mk_installable_repo hooks_mention
+    mkdir -p .git/hooks
+    printf '%s\n' '#!/bin/sh' '# my hook; it calls the Manifest CLI Pre-Commit Hook first' 'exit 0' \
+        > .git/hooks/pre-commit
+    chmod 755 .git/hooks/pre-commit
+    local sum_before
+    sum_before="$(cksum < .git/hooks/pre-commit)"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ "$(cksum < .git/hooks/pre-commit)" = "$sum_before" ]
+    grep -q "left untouched" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+}
+
+@test "installer still replaces an older copy of Manifest's own hook" {
+    # Declared control: passes before and after the fix. It pins that the
+    # refusal reads the header line and not mere existence, so an install over
+    # an earlier release's copy keeps working.
+    _mk_installable_repo hooks_older
+    mkdir -p .git/hooks
+    { cat .git-hooks/pre-commit; echo '# a line an earlier release carried'; } > .git/hooks/pre-commit
+    chmod +x .git/hooks/pre-commit
+    grep -q "Manifest CLI Pre-Commit Hook" .git/hooks/pre-commit
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    cmp -s .git-hooks/pre-commit .git/hooks/pre-commit
+    grep -q "installed successfully" <<<"$output"
+}
+
 @test "post-install summary does not claim a hook that core.hooksPath diverts" {
     _mk_installable_repo hooks_stale
     mkdir -p .git/hooks custom-hooks
@@ -347,4 +448,42 @@ _try_commit() {
     run display_post_install_info
     [ "$status" -eq 0 ]
     refute grep -q "Pre-commit security hook installed" <<<"$output"
+}
+
+@test "installer does not write through a pre-commit link to a copy of Manifest's own hook" {
+    # The link's target carries the header line, so only the -L test refuses it.
+    _mk_installable_repo hooks_linked_manifest
+    mkdir -p .git/hooks "$SCRATCH/shared"
+    { cat .git-hooks/pre-commit; echo '# a shared copy kept outside the repository'; } \
+        > "$SCRATCH/shared/manifest-pre-commit"
+    chmod 755 "$SCRATCH/shared/manifest-pre-commit"
+    rm -f .git/hooks/pre-commit
+    ln -s "$SCRATCH/shared/manifest-pre-commit" .git/hooks/pre-commit
+    local sum_before
+    sum_before="$(cksum < "$SCRATCH/shared/manifest-pre-commit")"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ -L .git/hooks/pre-commit ]
+    [ "$(cksum < "$SCRATCH/shared/manifest-pre-commit")" = "$sum_before" ]
+    grep -q "left untouched" <<<"$output"
+}
+
+@test "installer does not create a file through a dangling pre-commit link" {
+    _mk_installable_repo hooks_dangling
+    mkdir -p .git/hooks "$SCRATCH/shared"
+    rm -f .git/hooks/pre-commit
+    ln -s "$SCRATCH/shared/not-yet-there" .git/hooks/pre-commit
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ -L .git/hooks/pre-commit ]
+    [ ! -e "$SCRATCH/shared/not-yet-there" ]
+    grep -q "left untouched" <<<"$output"
 }
