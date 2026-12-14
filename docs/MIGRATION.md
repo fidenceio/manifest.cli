@@ -12,7 +12,66 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A release no longer rewrites your Markdown — the newest change; its release is the first CHANGELOG entry that mentions `markdown check reports only`
+## Uninstall leaves what Manifest did not install — the newest change; its release is the first CHANGELOG entry that mentions `plugin data`
+
+Six changes to `manifest uninstall`, `manifest reinstall` and `./uninstall-cli.sh`, and
+one to `install-cli.sh`. Each closes a case where a path that was not Manifest's was
+removed, most of them with exit `0`.
+
+- **A folder a plugin declares as its data is kept unless you pass `--purge`.** A
+  plugin can list folders it owns in a `<name>.data-dirs` file. Uninstall used to
+  remove every folder listed, by default, and a plugin could list any folder under
+  your home folder: one that listed `$HOME/Documents` had it removed. Now those
+  folders are your state, like your configuration. The plan names each one as kept,
+  with the file that declares it. With `--purge` they are removed, except one that
+  resolves to somewhere outside your home folder, one that holds `~/.manifest-cli`,
+  and one Git tracks: each of those is named as refused and the command exits `1`. A
+  listed path with a `..` or `.` component is ignored. `./uninstall-cli.sh` run
+  without the rest of the source checkout beside it leaves plugin data alone, with or
+  without `--purge`.
+- **A directory named by `MANIFEST_CLI_INSTALL_DIR` or `MANIFEST_CLI_INSTALL_LOCATION`
+  is emptied of what the installer put there, not removed whole.** It used to be
+  removed with everything in it once it held a `runtime/` folder, so a shared folder
+  such as `~/tools` lost every other tool's files. Now uninstall removes `runtime/`,
+  `current`, and, for an install laid out flat, `modules/`, `docs/`, `examples/`,
+  `completions/` and `VERSION`. If nothing else is left the directory is removed. If
+  something is, it stays, the output names what it still holds, and the command exits
+  `0`. The plan shows both.
+- **A file named `manifest.config.global.yaml` no longer makes a directory an
+  install.** A directory holding that file and nothing of the installer's was removed
+  whole. It is now refused like any other directory that is not an install.
+- **A working copy is refused whatever keeps its history.** A directory with a `.git`
+  was already refused as a source checkout. So now is one with a `.jj`, `.hg`, `.svn`,
+  `.bzr`, `.sl`, `.pijul`, `_darcs`, `.fslckout`, `_FOSSIL_` or `CVS` entry, or with a
+  `.gitignore`, `.gitattributes` or `.github`. The last three catch a Git work tree
+  whose Git directory is kept somewhere else.
+- **A directory that was refused no longer vouches for a `manifest` program inside
+  it.** With the variable naming a directory that is not an install, a program called
+  `manifest` found inside it was still removed. It is now left alone unless it is the
+  installer's own wrapper.
+- **`./uninstall-cli.sh` works when it is the only file you have.** Copied out of the
+  checkout and run alone, it stopped at `command not found` before removing anything.
+- **`install-cli.sh` refuses a custom `MANIFEST_CLI_INSTALL_LOCATION`.** The installer
+  put the new version under that location and then switched the `current` link in
+  `~/.manifest-cli`, so the link pointed at a version that was not there: a first
+  install failed its own check, and a later one left an unused copy behind. It now
+  stops before writing anything and says to unset the variable. Naming
+  `~/.manifest-cli` itself is still accepted.
+
+Two labels changed with this. The plan's `Would remove data directory` line is gone:
+cache directories are listed as `Would remove cache directory`, and plugin data as
+`Would keep` or, with `--purge`, `Would remove`.
+
+- *Who is affected.* Anyone with a Manifest Cloud plugin that keeps data; anyone who
+  sets `MANIFEST_CLI_INSTALL_DIR` or `MANIFEST_CLI_INSTALL_LOCATION`; anyone who reads
+  the uninstall output in a script.
+- *What to do.* To remove plugin data as before, run `manifest uninstall --purge` or
+  `./uninstall-cli.sh --purge`. If you installed with `MANIFEST_CLI_INSTALL_LOCATION`
+  set, unset it and run `install-cli.sh` again; the install goes to `~/.manifest-cli`.
+  If a directory is kept with other files in it, remove it yourself when you are sure
+  of what it holds.
+
+## A release no longer rewrites your Markdown — its release is the first CHANGELOG entry that mentions `markdown check reports only`
 
 **`manifest ship` no longer edits `README.md` or the `.md` files under `docs/`.** Just
 before the release commit, it used to remove trailing whitespace from those files and

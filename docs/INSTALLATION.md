@@ -178,9 +178,19 @@ output, and the command exits `1`. This relies on the repository having a `.git`
 root: a work tree whose Git directory is kept elsewhere
 (`git --git-dir=… --work-tree=$HOME`) is not detected, so check the plan first.
 
+A folder that a Manifest Cloud plugin declares as its data is kept the same way, and
+removed only with `--purge`. The plan names each one and the file that declares it.
+
+If `MANIFEST_CLI_INSTALL_DIR` names a directory, uninstall removes from it only what
+the installer put there. A directory that also holds other files is kept, and the
+output names what it still holds. A directory that is not a Manifest install, or that
+is a working copy of a repository, is refused and the command exits `1`.
+
 Without a working `manifest`, run `./uninstall-cli.sh` from the source checkout. It
 keeps the same paths and takes `--purge` too; with `--purge -y` it does not ask about
-the global configuration.
+the global configuration. Run on its own, without the rest of the checkout beside it,
+it removes the command and the caches, and leaves `~/.manifest-cli` and plugin data in
+place.
 
 ## Troubleshooting
 

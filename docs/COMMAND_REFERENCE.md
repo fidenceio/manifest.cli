@@ -909,7 +909,9 @@ Homebrew, run `brew update && brew upgrade manifest`.
 
 `uninstall` plans by default. It removes the installed CLI and keeps your configuration
 and state: the global config, the audit log, trust records and rate-limit state in
-`~/.manifest-cli`, and any older config files such as `~/.manifestrc`. The plan names
+`~/.manifest-cli`, any older config files such as `~/.manifestrc`, and any folder a
+plugin declares as its data. A directory named by `MANIFEST_CLI_INSTALL_DIR` loses only
+what the installer put there, and is refused if it is not an install. The plan names
 every path it keeps and every path it removes. `--purge` removes your configuration and
 state too; it asks before deleting the global config unless `--force` is given. A path
 Git tracks is not removed, even with `--purge`: one that would have been removed is
