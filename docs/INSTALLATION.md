@@ -190,7 +190,8 @@ Without a working `manifest`, run `./uninstall-cli.sh` from the source checkout.
 keeps the same paths and takes `--purge` too; with `--purge -y` it does not ask about
 the global configuration. Run on its own, without the rest of the checkout beside it,
 it removes the command and the caches, and leaves `~/.manifest-cli` and plugin data in
-place.
+place. If `~/.manifest-cli` exists it is named as refused and the script exits `1`; with
+`--purge` the config files are refused too.
 
 ## Troubleshooting
 
