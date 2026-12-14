@@ -942,7 +942,13 @@ create_default_run_tests() {
     # service.spec.yaml counts as scaffold only while it carries the header
     # init writes when it creates one; any other spec is project content.
     if [[ -z "$checks" ]]; then
-        checks=$(cat <<'BOOTSTRAP_CHECK'
+        # Read from the heredoc directly, never through `$(cat <<…)`. This
+        # function is exported, and on macOS every `sh` child (bash 3.2) reads
+        # an exported function's text again: inside `$( )` it takes the first
+        # `case` pattern's `)` as the end of the substitution and prints
+        # "error importing function definition" into the child's output.
+        # `read` returns 1 at end of input, which is the normal case here.
+        IFS= read -r -d '' checks <<'BOOTSTRAP_CHECK' || true
     bootstrap_only=true
     [ -d "$DOCS_FOLDER" ] || bootstrap_only=false
     for required in VERSION README.md CHANGELOG.md .gitignore .env.example robots.txt ai.txt; do
@@ -969,8 +975,6 @@ create_default_run_tests() {
         note "release_gate=none is an unverified ship bypass; init cannot certify readiness with it."
     fi
 BOOTSTRAP_CHECK
-)
-        checks+=$'\n'
     fi
 
     # --- Static head (quoted heredoc: nothing expands) -----------------------
