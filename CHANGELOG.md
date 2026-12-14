@@ -1,5 +1,20 @@
 # Changelog
 
+## [70.0.0] - 2026-12-14
+
+**Release Type:** Major
+
+### Changes
+
+- Fix(uninstall)!: keep plugin data unless --purge, remove only the installer's entries from a named install directory, and refuse a working copy or a custom install location (§3)
+- Docs: what uninstall keeps and refuses, and the installer no longer accepting a custom location
+- Docs(tracker): record §3's uninstall remainders (i) to (vi) as fixed, with the shared-folder shape found beside them
+- Fix(uninstall): close what the release review found on the uninstall path, and refuse a custom install location before the Docker step (§3)
+- Docs: uninstall-cli.sh run on its own, the three settings that carry the install location, and a directory with a space in its name
+- Docs(tracker): record the review round's five fixes under §3, repair the anchors it found stale, and file §145 for what the uninstall fix left open
+- Docs(tracker): add the formula's post-install note to §145
+
+
 ## [69.0.1] - 2026-12-13
 
 **Release Type:** Patch
@@ -126,12 +141,3 @@
 - Fix(fleet): make the topics-off hint a command that does what it says
 - Docs: rewrite the guides for the unfinished-release flow
 - Docs(tracker): retire §112 and §113, record the §104 re-decision, file the review findings through §124
-
-
-## [63.0.3] - 2026-11-17
-
-**Release Type:** Patch
-
-### Changes
-
-- Docs(tracker): file §111 as open (GitHub Actions off for the organisation; the ship's CI tick describes an older commit), put its question ahead of the order and its fix first in item 2, cross-reference §12, §68 and §91
