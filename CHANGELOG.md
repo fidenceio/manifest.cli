@@ -1,5 +1,17 @@
 # Changelog
 
+## [70.0.1] - 2026-12-15
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(install): leave a pre-commit hook that is not Manifest's as it was found (§3)
+- Fix(init): a sh child on macOS no longer prints a function-import error (§124)
+- Docs: the installer leaves a pre-commit hook that is not Manifest's in place
+- Docs(tracker): record §3's install_git_hooks target check and §124(c) as fixed, and file what the review found open
+
+
 ## [70.0.0] - 2026-12-14
 
 **Release Type:** Major
@@ -127,17 +139,3 @@
 - Feat(env)!: remove k8s/env rendering and env.secrets; add env export and a reference renderer (§104)
 - Docs: describe env export and the end of k8s/env rendering
 - Docs(tracker): retire §104, extend §105 and §106, file §125 and §126
-
-
-## [64.0.0] - 2026-11-19
-
-**Release Type:** Major
-
-### Changes
-
-- Fix(ship): write every step and the result to the run log (§112)
-- Feat(ship)!: finish an unfinished release from the ordinary plan; remove ship repo resume and ship fleet resume (§113)
-- Fix(ship): report a release stopped by the post-push gate as pushed, with no tag-delete or reset advice (§16)
-- Fix(fleet): make the topics-off hint a command that does what it says
-- Docs: rewrite the guides for the unfinished-release flow
-- Docs(tracker): retire §112 and §113, record the §104 re-decision, file the review findings through §124
