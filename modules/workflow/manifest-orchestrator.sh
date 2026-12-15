@@ -585,14 +585,57 @@ manifest_release_gate_tier() {
 # without admitting a shell, and a value that needs shell features (pipes,
 # substitutions) is exactly what must not run unparsed in a release gate.
 #
-# The gate runs --jobs 1 (serial): it executes on whatever host the user ships
-# from, and GNU parallel (run-tests.sh's parallel dependency) is provisioned
-# only in the environments we control — the test container and CI. Keeping the
-# gate serial means shipping never requires parallel on a developer's machine.
-# Local-ship speed comes from the tier (smoke), not parallelism.
+# The job count comes from _manifest_release_gate_jobs (release.gate_jobs).
 #
 # Result is placed in the caller-visible array MANIFEST_CLI_RELEASE_GATE_ARGV
 # (bash functions cannot return arrays). Callers must read it immediately.
+
+# How many test jobs the auto-detected gate runs, from release.gate_jobs:
+# `auto` (the default) or a whole number of at least 1. Prints the number.
+#
+# auto is the host's CPU count, but only where GNU parallel is installed: it is
+# what run-tests.sh parallelizes with, and the gate runs on whatever host the
+# user ships from, where it may be missing. Without it, or without a readable CPU
+# count, auto is 1, which needs nothing, and the parallel case says so on
+# stderr. A number is used as given; a runner that needs GNU parallel for it
+# fails loudly on its own. Anything else is 1 with a warning: a misspelt setting
+# never blocks a ship, and serial is what every gate ran before this key.
+# The number, never the word auto, reaches the runner, because a project's own
+# scripts/run-tests.sh may accept only an integer.
+_manifest_release_gate_jobs() {
+    local raw="${MANIFEST_CLI_RELEASE_GATE_JOBS:-auto}"
+    raw="${raw//[[:space:]]/}"
+    case "${raw,,}" in
+        ''|auto)
+            local cpus=""
+            if command -v nproc >/dev/null 2>&1; then
+                cpus="$(nproc 2>/dev/null)"
+            fi
+            if [[ ! "$cpus" =~ ^[1-9][0-9]*$ ]] && command -v sysctl >/dev/null 2>&1; then
+                cpus="$(sysctl -n hw.ncpu 2>/dev/null)"
+            fi
+            if [[ ! "$cpus" =~ ^[1-9][0-9]*$ ]]; then
+                echo 1
+                return 0
+            fi
+            if (( cpus > 1 )) && ! manifest_requirement_parallel_is_gnu; then
+                echo "ℹ️  Release gate: GNU parallel is not installed, so the tests run serially (1 job, not $cpus). Install it (brew install parallel, or apt-get/apk add parallel) to run one job per CPU, or set release.gate_jobs: 1 to keep serial." >&2
+                echo 1
+                return 0
+            fi
+            echo "$cpus"
+            ;;
+        *)
+            if [[ "$raw" =~ ^[1-9][0-9]*$ ]]; then
+                echo "$raw"
+            else
+                echo "⚠️  Release gate: release.gate_jobs is '${MANIFEST_CLI_RELEASE_GATE_JOBS}', which is neither auto nor a whole number of at least 1; running the tests serially (1 job)." >&2
+                echo 1
+            fi
+            ;;
+    esac
+}
+
 _manifest_release_gate_test_command() {
     local tier="${1:-full}"
     local configured="${MANIFEST_CLI_RELEASE_GATE_COMMAND:-}"
@@ -609,7 +652,9 @@ _manifest_release_gate_test_command() {
         # The TTL'd green-run cache (§5.10) accelerates dev/CI loops, but nothing
         # releases on a cached result — the gate must observe tests passing here,
         # now.
-        MANIFEST_CLI_RELEASE_GATE_ARGV=(./scripts/run-tests.sh --tier "$tier" --jobs 1 --no-cache)
+        local _jobs
+        _jobs="$(_manifest_release_gate_jobs)"
+        MANIFEST_CLI_RELEASE_GATE_ARGV=(./scripts/run-tests.sh --tier "$tier" --jobs "$_jobs" --no-cache)
         # Grace period (§136): shortly after a ship, run only the tests for what
         # changed since that ship's tag. --changed fails safe to the full suite
         # for anything its map cannot place.

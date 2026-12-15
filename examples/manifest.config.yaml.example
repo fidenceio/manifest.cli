@@ -141,6 +141,13 @@ release:
   # Values: 30m, 1h, 90s, or "off".
   gate_grace_within: "60m"
 
+  # gate_jobs — how many test jobs the auto-detected ./scripts/run-tests.sh gate
+  # runs at once. "auto" is one per CPU where GNU parallel is installed, and 1
+  # (serial, with a note saying why) where it is not. A whole number is used as
+  # given. Anything else runs serially with a warning. A gate_command is never
+  # altered.
+  gate_jobs: "auto"
+
   # gate_host_writes — the scaffolded scripts/run-tests.sh runs its checks in a
   # container against a READ-ONLY mount of this checkout, copied inside, so no
   # cache, build output or volume mount point is ever created on your machine.

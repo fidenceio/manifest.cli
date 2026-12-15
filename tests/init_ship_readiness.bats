@@ -58,7 +58,10 @@ assert_unreleased() {
     [[ "$output" == *"Repository prepared for ship"* ]]
     [ "$(git branch --show-current)" = main ]
     [ "$(git remote get-url origin)" = "$SCRATCH/origin.git" ]
-    grep -qx -- '--tier full --jobs 1 --no-cache' "$INIT_CHECK_LOG"
+    # The job count is release.gate_jobs' to decide (auto: the host's CPU count
+    # where GNU parallel is installed, else 1), so it differs by host; what init
+    # owes the check is the full tier, a whole number of jobs and no cache.
+    grep -qxE -- '--tier full --jobs [1-9][0-9]* --no-cache' "$INIT_CHECK_LOG"
     for file in VERSION README.md CHANGELOG.md .gitignore .env.example robots.txt ai.txt manifest.config.local.yaml; do
         [ -s "$file" ]
     done

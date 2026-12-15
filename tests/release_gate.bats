@@ -33,6 +33,7 @@ setup() {
     export MANIFEST_CLI_GITHUB_ACTIONS_POLL_SECONDS=1
     unset MANIFEST_CLI_RELEASE_GATE MANIFEST_CLI_RELEASE_GATE_COMMAND
     unset MANIFEST_CLI_RELEASE_GATE_REASON
+    unset MANIFEST_CLI_RELEASE_GATE_JOBS
     unset MANIFEST_CLI_SHIP_STATUS_FILE
 }
 
@@ -218,26 +219,91 @@ EOF
     chmod +x "$MANIFEST_CLI_PROJECT_ROOT/scripts/run-tests.sh"
 }
 
-@test "release_gate: auto-detected run-tests.sh runs the full tier, serial by default" {
+# A host with $1 CPUs, and GNU parallel when $2 is "gnu" (moreutils' unrelated
+# `parallel` otherwise, which run-tests.sh cannot use).
+_stub_host() {
+    mkdir -p "$SCRATCH/bin"
+    printf '#!/bin/sh\necho %s\n' "$1" > "$SCRATCH/bin/nproc"
+    if [ "${2:-gnu}" = "gnu" ]; then
+        printf '#!/bin/sh\necho "GNU parallel 20261122"\n' > "$SCRATCH/bin/parallel"
+    else
+        printf '#!/bin/sh\necho "parallel: moreutils"\n' > "$SCRATCH/bin/parallel"
+    fi
+    chmod +x "$SCRATCH/bin/nproc" "$SCRATCH/bin/parallel"
+    export PATH="$SCRATCH/bin:$PATH"
+}
+
+@test "release_gate: auto-detected run-tests.sh runs the full tier, one job per CPU by default" {
     _install_recording_runtests
+    _stub_host 7 gnu
     export MANIFEST_CLI_RELEASE_GATE="local-tests"
     run manifest_release_gate_run "pre-bump"
     [ "$status" -eq 0 ]
-    # --jobs 1: the gate runs on an uncontrolled shipping host, so it must not
-    # depend on GNU parallel being installed there (parallel is provisioned only
-    # in the container and CI). See _manifest_release_gate_test_command.
+    # release.gate_jobs defaults to auto: the host's CPU count, handed to the
+    # runner as a number (a project's own runner may accept only integers).
     # --no-cache: the gate never honors the §5.10 green-run cache — a release
     # must observe the suite passing here, not trust a prior cached run.
-    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache" ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 7 --no-cache" ]
 }
 
-@test "release_gate: gate_tier=smoke threads --tier smoke to run-tests.sh (still serial)" {
+@test "release_gate: gate_tier=smoke threads --tier smoke to run-tests.sh with the same job count" {
     _install_recording_runtests
+    _stub_host 7 gnu
     export MANIFEST_CLI_RELEASE_GATE="local-tests"
     export MANIFEST_CLI_RELEASE_GATE_TIER="smoke"
     run manifest_release_gate_run "pre-bump"
     [ "$status" -eq 0 ]
-    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier smoke --jobs 1 --no-cache" ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier smoke --jobs 7 --no-cache" ]
+}
+
+@test "release_gate: gate_jobs auto runs serially, and says so, on a host without GNU parallel" {
+    _install_recording_runtests
+    _stub_host 7 moreutils
+    export MANIFEST_CLI_RELEASE_GATE="local-tests"
+    export MANIFEST_CLI_RELEASE_GATE_JOBS="auto"
+    run manifest_release_gate_run "pre-bump"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache" ]
+    [[ "$output" == *"GNU parallel"*"serially"* ]]
+}
+
+@test "release_gate: gate_jobs takes a number as given" {
+    _install_recording_runtests
+    _stub_host 7 gnu
+    export MANIFEST_CLI_RELEASE_GATE="local-tests"
+    export MANIFEST_CLI_RELEASE_GATE_JOBS=" 12 "
+    run manifest_release_gate_run "pre-bump"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 12 --no-cache" ]
+    export MANIFEST_CLI_RELEASE_GATE_JOBS="1"
+    run manifest_release_gate_run "pre-bump"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache" ]
+}
+
+@test "release_gate: an unreadable gate_jobs runs serially and names the value" {
+    _install_recording_runtests
+    _stub_host 7 gnu
+    export MANIFEST_CLI_RELEASE_GATE="local-tests"
+    local v
+    for v in fast 0 -3 2x; do
+        rm -f "$MANIFEST_CLI_PROJECT_ROOT/runtests.args"
+        MANIFEST_CLI_RELEASE_GATE_JOBS="$v" run manifest_release_gate_run "pre-bump"
+        [ "$status" -eq 0 ]
+        [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache" ]
+        [[ "$output" == *"gate_jobs"*"'$v'"* ]]
+    done
+}
+
+@test "release_gate: gate_jobs auto runs serially when the CPU count cannot be read" {
+    _install_recording_runtests
+    _stub_host "" gnu
+    printf '#!/bin/sh\nexit 1\n' > "$SCRATCH/bin/sysctl"
+    chmod +x "$SCRATCH/bin/sysctl"
+    export MANIFEST_CLI_RELEASE_GATE="local-tests"
+    run manifest_release_gate_run "pre-bump"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$MANIFEST_CLI_PROJECT_ROOT/runtests.args")" = "--tier full --jobs 1 --no-cache" ]
 }
 
 # --- grace period after a ship (§136) ----------------------------------------
@@ -269,6 +335,8 @@ _grace_fixture() {
     # ...and one not yet added: the runner's own ls-files is replaced by this list.
     echo "# new" > "$proj/modules/git/new.sh"
     unset MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN
+    # These tests are about narrowing, not the job count.
+    export MANIFEST_CLI_RELEASE_GATE_JOBS=1
 }
 
 @test "release_gate: within the grace period after a ship, the gate tests only what changed since its tag (§136)" {

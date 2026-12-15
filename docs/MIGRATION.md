@@ -12,7 +12,22 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## The installer leaves your own pre-commit hook in place — the newest change; its release is the first CHANGELOG entry that mentions `pre-commit hook that is not Manifest's`
+## The release gate runs one test job per CPU — the newest change; its release is the first CHANGELOG entry that mentions `release.gate_jobs`
+
+- *What changed.* The gate passed `--jobs 1` to an auto-detected
+  `./scripts/run-tests.sh`, so it ran serially on every host. A new setting,
+  `release.gate_jobs`, defaults to `auto`: one job per CPU when GNU parallel is
+  installed, and one job when it is not, with a line in the ship's output saying so. The
+  runner receives a number, never the word `auto`. A whole number is used as given.
+- *Who is affected.* Anyone whose gate is an auto-detected `./scripts/run-tests.sh` and
+  whose machine has GNU parallel installed. A runner of your own now receives
+  `--jobs <your CPU count>` instead of `--jobs 1`. A `release.gate_command` is not
+  affected.
+- *What to do.* Nothing, to run faster. If your runner or your tests cannot run in
+  parallel, set `release.gate_jobs: 1` in `manifest.config.yaml`, so that it holds for
+  everyone who ships the project.
+
+## The installer leaves your own pre-commit hook in place — its release is the first CHANGELOG entry that mentions `pre-commit hook that is not Manifest's`
 
 - *What changed.* Run in a Git checkout that carries `.git-hooks/`, `install-cli.sh`
   copied that folder's `pre-commit` over the hook already in place, keeping a

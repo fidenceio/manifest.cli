@@ -242,6 +242,12 @@ included, and still runs the full suite for anything it cannot place. A narrowed
 release does not start a new window, so the release after it runs in full. A
 `release.gate_command` is never narrowed.
 
+**How many tests run at once.** `release.gate_jobs` (default `auto`) sets the `--jobs`
+number an auto-detected `scripts/run-tests.sh` receives. `auto` is one job per CPU when
+GNU parallel is installed (`brew install parallel`, or `apt-get` / `apk add parallel`),
+and one job, with a note saying why, when it is not. A whole number is used as given.
+Set `1` to keep the gate serial. A `release.gate_command` is never altered.
+
 `--local -y` stops after step 5. The
 [CLI Transaction Map](CLI_TRANSACTION_MAP.md) describes every step in detail.
 

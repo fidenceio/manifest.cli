@@ -1156,6 +1156,9 @@ set_default_configuration() {
     # gate pass whose release was tagged, the gate runs only the tests for what
     # changed since that tag. 30m / 1h / 90s, or off.
     export MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN="${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}"
+    # How many test jobs the auto-detected gate runs: auto (one per CPU where GNU
+    # parallel is installed, else 1) or a whole number. _manifest_release_gate_jobs.
+    export MANIFEST_CLI_RELEASE_GATE_JOBS="${MANIFEST_CLI_RELEASE_GATE_JOBS:-auto}"
     # The scaffolded gate (scripts/run-tests.sh) runs its checks in a container
     # against a READ-ONLY mount of the checkout, copied inside, so no cache,
     # build output or volume mount point is ever created on the host. `true`
@@ -1655,6 +1658,7 @@ show_configuration() {
     echo "   Release Gate: ${MANIFEST_CLI_RELEASE_GATE}"
     echo "   Release Gate Freshness: ${MANIFEST_CLI_RELEASE_GATE_FRESHNESS_DAYS} days"
     echo "   Release Gate Grace: ${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}"
+    echo "   Release Gate Jobs: ${MANIFEST_CLI_RELEASE_GATE_JOBS:-auto}"
     echo "   GitHub Release: ${MANIFEST_CLI_GITHUB_RELEASE_ENABLED}"
     echo "   Push Strategy: ${MANIFEST_CLI_GIT_PUSH_STRATEGY}"
     echo "   Pull Strategy: ${MANIFEST_CLI_GIT_PULL_STRATEGY}"
