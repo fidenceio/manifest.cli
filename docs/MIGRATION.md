@@ -12,7 +12,27 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## The release gate runs one test job per CPU — the newest change; its release is the first CHANGELOG entry that mentions `release.gate_jobs`
+## The installer installs only Manifest's own pre-commit hook, and never through a link — the newest change; its release is the first CHANGELOG entry that mentions `leads out of the repository`
+
+- *What changed.* Three things, all in `install-cli.sh` run inside a Git checkout.
+  It installed whatever the checkout's `.git-hooks/pre-commit` held, so in a repository
+  with its own `.git-hooks/` folder it enabled that repository's hook under Manifest's
+  name. It now installs that file only when its header line reads
+  `# Manifest CLI Pre-Commit Hook`, and otherwise says the file is not Manifest's and
+  installs nothing. It wrote into the hooks folder by its path as written, so a
+  `core.hooksPath` folder, or `.git/hooks` itself, that is a link to a folder outside the
+  repository received the hook. It now compares real paths and installs nothing when the
+  folder leads outside the work tree and the Git directory. And it copied onto the
+  target, so a target that was a hard link to a file elsewhere had that file overwritten.
+  The hook is now staged beside the target and renamed into place, which replaces only
+  that name.
+- *Who is affected.* Anyone who runs the installer inside a repository whose
+  `.git-hooks/pre-commit` is not Manifest's, or whose hooks folder is a link to a
+  folder outside the repository.
+- *What to do.* Nothing. To run hooks kept in a shared folder outside the repository,
+  copy Manifest's hook there yourself; the installer no longer does it for you.
+
+## The release gate runs one test job per CPU — its release is the first CHANGELOG entry that mentions `release.gate_jobs`
 
 - *What changed.* The gate passed `--jobs 1` to an auto-detected
   `./scripts/run-tests.sh`, so it ran serially on every host. A new setting,
