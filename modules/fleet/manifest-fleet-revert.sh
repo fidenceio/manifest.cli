@@ -88,7 +88,12 @@ _manifest_fleet_snapshot_write() {
     if [[ -f "$root/$(_manifest_fleet_snapshot_file)" ]] && cmp -s "$tmp" "$root/$(_manifest_fleet_snapshot_file)"; then
         rm -f "$tmp"
     else
-        mv -f "$tmp" "$root/$(_manifest_fleet_snapshot_file)" || { rm -f "$tmp"; return 1; }
+        # Not a bare mv: the temp is a 0600 mktemp, and the snapshot is a
+        # committed coordination file (TRACKER §3). The helper keeps the
+        # existing file's mode, or gives a new one the umask default.
+        manifest_replace_file_atomically "$root/$(_manifest_fleet_snapshot_file)" "$tmp" \
+            || { rm -f "$tmp"; return 1; }
+        rm -f "$tmp"
     fi
 }
 

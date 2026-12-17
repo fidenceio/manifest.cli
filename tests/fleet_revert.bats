@@ -190,6 +190,19 @@ commit_bad_snapshot() {
     [[ "$output" == *'has no recorded fleet snapshot'* ]]
 }
 
+@test "a fleet ship that rewrites the snapshot keeps its mode (TRACKER §3)" {
+    # The snapshot is a committed coordination file. It was rendered into a
+    # mktemp at the root and renamed over, so a 644 file came out 0600.
+    chmod 644 manifest.fleet.snapshot.json
+    printf '\n# pending manager change\n' >> manifest.fleet.config.yaml
+    run_manifest ship fleet patch --local -y
+    [ "$status" -eq 0 ]
+    # The ship did rewrite it: the members moved since the fixture's map.
+    [ "$(jq -r '.members[0].commit' manifest.fleet.snapshot.json)" != "$ALPHA_OLD" ]
+    [ "$(ls -l manifest.fleet.snapshot.json | cut -c1-10)" = "-rw-r--r--" ]
+    [ -z "$(ls -a | grep -F '.manifest-fleet-snapshot.' || true)" ]
+}
+
 @test "normal fleet ship records the actual member commits in the manager history" {
     printf '\n# pending manager change\n' >> manifest.fleet.config.yaml
     run_manifest ship fleet patch --local -y
