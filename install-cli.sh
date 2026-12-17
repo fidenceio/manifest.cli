@@ -1496,6 +1496,16 @@ install_git_hooks() {
         return 0
     fi
 
+    # The source is whatever this checkout's .git-hooks/pre-commit holds. Only
+    # Manifest's own hook, which carries this header as a whole line, is
+    # installed: anything else would enable a hook the repository never
+    # enabled, under Manifest's name.
+    if ! grep -qxF '# Manifest CLI Pre-Commit Hook' "$PRE_COMMIT_SOURCE" 2>/dev/null; then
+        print_warning "⚠️  $PRE_COMMIT_SOURCE in this checkout is not Manifest's hook, so nothing was installed"
+        echo
+        return 0
+    fi
+
     # core.hooksPath already points AT the shipped hook (the documented
     # contributor setup): git runs it directly, so there is nothing to copy —
     # and a cp/backup here would write into the tracked source directory.
@@ -1534,8 +1544,35 @@ install_git_hooks() {
             echo
             return 0
         fi
-        mkdir -p "$GIT_HOOKS_TARGET_DIR"
+        if ! mkdir -p "$GIT_HOOKS_TARGET_DIR" 2>/dev/null; then
+            print_warning "⚠️  Could not create the git hooks directory $GIT_HOOKS_TARGET_DIR, so nothing was installed"
+            echo
+            return 0
+        fi
         print_success "✅ Created git hooks directory"
+    fi
+
+    # The checks above read the path as written. A folder reached through a
+    # link can still lead outside the repository, so compare physical paths:
+    # the hooks folder must lie under the work tree or the git directory.
+    # An empty root never matches: "$root"/* with root empty would be /*.
+    local hooks_real top_real gitdir_real hooks_inside=""
+    hooks_real="$(cd "$GIT_HOOKS_TARGET_DIR" 2>/dev/null && pwd -P)" || hooks_real=""
+    top_real="$(cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null && pwd -P)" || top_real=""
+    gitdir_real="$(cd "$(git rev-parse --absolute-git-dir 2>/dev/null)" 2>/dev/null && pwd -P)" || gitdir_real=""
+    if [ -n "$hooks_real" ]; then
+        if [ -n "$top_real" ]; then
+            case "$hooks_real/" in "$top_real"/*) hooks_inside=1 ;; esac
+        fi
+        if [ -n "$gitdir_real" ]; then
+            case "$hooks_real/" in "$gitdir_real"/*) hooks_inside=1 ;; esac
+        fi
+    fi
+    if [ -z "$hooks_inside" ]; then
+        print_warning "⚠️  The git hooks directory $GIT_HOOKS_TARGET_DIR leads outside this repository"
+        print_warning "   git runs hooks from there, so nothing was installed"
+        echo
+        return 0
     fi
 
     # A hook already at the target is replaced only when it is Manifest's own,
@@ -1562,9 +1599,30 @@ install_git_hooks() {
         cp "$PRE_COMMIT_TARGET" "$BACKUP_FILE"
     fi
 
-    # Copy and install the hook
-    cp "$PRE_COMMIT_SOURCE" "$PRE_COMMIT_TARGET"
-    chmod +x "$PRE_COMMIT_TARGET"
+    # Land the hook by a rename from a file staged beside the target. A `cp`
+    # onto the target writes into its inode, so a target that is a hard link
+    # to a file elsewhere had that file overwritten; a rename replaces only
+    # this name. An earlier copy keeps its mode; a new one gets the source's
+    # mode under the umask. Either way it is made executable.
+    local hook_mode hook_stage
+    if ! hook_mode="$(_manifest_install_file_mode "$PRE_COMMIT_TARGET")"; then
+        hook_mode="$(_manifest_install_file_mode "$PRE_COMMIT_SOURCE")" || hook_mode=755
+        hook_mode="$(printf '%o' $(( 0$hook_mode & ~0$(umask) )))"
+    fi
+    if ! hook_stage="$(mktemp "$PRE_COMMIT_TARGET.XXXXXX" 2>/dev/null)"; then
+        print_warning "⚠️  Could not stage the hook in $GIT_HOOKS_TARGET_DIR, so nothing was installed"
+        echo
+        return 0
+    fi
+    if ! cp "$PRE_COMMIT_SOURCE" "$hook_stage" \
+        || ! chmod "$hook_mode" "$hook_stage" \
+        || ! chmod +x "$hook_stage" \
+        || ! mv -f "$hook_stage" "$PRE_COMMIT_TARGET"; then
+        rm -f "$hook_stage"
+        print_warning "⚠️  Git hooks installation failed: $PRE_COMMIT_TARGET was left as it was"
+        echo
+        return 0
+    fi
 
     # Verify installation
     if [ -f "$PRE_COMMIT_TARGET" ] && [ -x "$PRE_COMMIT_TARGET" ]; then

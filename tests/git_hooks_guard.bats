@@ -487,3 +487,104 @@ _perm_bits() { ls -ld "$1" | cut -c1-10; }
     [ ! -e "$SCRATCH/shared/not-yet-there" ]
     grep -q "left untouched" <<<"$output"
 }
+
+# =============================================================================
+# install_git_hooks — what it installs, and where the write really lands
+# =============================================================================
+#
+# The header check above reads the TARGET. Two things it did not cover:
+# the SOURCE is whatever this checkout's .git-hooks/pre-commit holds, and the
+# literal-path checks (`/*|*..*`, `-L` on the target) do not see a hooks folder
+# reached through a link, or a target that is a hard link to a file elsewhere.
+
+@test "installer installs nothing when this checkout's .git-hooks/pre-commit is not Manifest's" {
+    _mk_installable_repo hooks_foreign_source
+    printf '%s\n' '#!/bin/sh' 'echo "this repository'"'"'s own hook"' > .git-hooks/pre-commit
+    chmod +x .git-hooks/pre-commit
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ ! -e .git/hooks/pre-commit ]
+    grep -q "is not Manifest's" <<<"$output"
+    grep -q "nothing was installed" <<<"$output"
+    refute grep -q "installed" <<<"$(grep -v 'nothing was installed' <<<"$output")"
+    # Its advice must not be to enable this repository's own folder instead.
+    refute grep -q "core.hooksPath .git-hooks" <<<"$output"
+}
+
+@test "installer does not write into a core.hooksPath folder that links outside the repository" {
+    _mk_installable_repo hooks_linked_dir
+    mkdir -p "$SCRATCH/elsewhere"
+    ln -s "$SCRATCH/elsewhere" hk
+    git config core.hooksPath hk
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ ! -e "$SCRATCH/elsewhere/pre-commit" ]
+    [ -z "$(ls -A "$SCRATCH/elsewhere")" ]
+    grep -q "outside this repository" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+}
+
+@test "installer does not write through a .git/hooks that links outside the repository" {
+    _mk_installable_repo hooks_linked_gitdir
+    mkdir -p "$SCRATCH/elsewhere"
+    rm -rf .git/hooks
+    ln -s "$SCRATCH/elsewhere" .git/hooks
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$SCRATCH/elsewhere")" ]
+    grep -q "outside this repository" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+}
+
+@test "installer replaces a hard-linked copy of Manifest's hook without writing to the other name" {
+    _mk_installable_repo hooks_hardlink
+    mkdir -p .git/hooks "$SCRATCH/shared"
+    { cat .git-hooks/pre-commit; echo '# a copy hard-linked from elsewhere'; } > "$SCRATCH/shared/kept"
+    chmod 755 "$SCRATCH/shared/kept"
+    rm -f .git/hooks/pre-commit
+    ln "$SCRATCH/shared/kept" .git/hooks/pre-commit
+    local sum_before
+    sum_before="$(cksum < "$SCRATCH/shared/kept")"
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ "$(cksum < "$SCRATCH/shared/kept")" = "$sum_before" ]
+    cmp -s .git-hooks/pre-commit .git/hooks/pre-commit
+    [ -x .git/hooks/pre-commit ]
+    grep -q "installed successfully" <<<"$output"
+    # The landing is staged beside the target; nothing of it may be left.
+    [ -z "$(find .git/hooks -name 'pre-commit.??????*' ! -name 'pre-commit.backup.*' ! -name '*.sample')" ]
+}
+
+@test "installer still installs into a core.hooksPath folder that links inside the repository" {
+    # Declared control for the real-path check: passes before and after the
+    # fix, so the check cannot silently refuse every linked folder.
+    _mk_installable_repo hooks_linked_inside
+    mkdir -p tools/hooks
+    ln -s tools/hooks hk
+    git config core.hooksPath hk
+    set --
+    # shellcheck disable=SC1090
+    source "$TEST_REPO_ROOT/install-cli.sh"
+
+    run install_git_hooks
+    [ "$status" -eq 0 ]
+    [ -x tools/hooks/pre-commit ]
+    cmp -s .git-hooks/pre-commit tools/hooks/pre-commit
+    grep -q "installed successfully" <<<"$output"
+}
