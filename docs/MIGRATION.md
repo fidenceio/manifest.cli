@@ -12,7 +12,20 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## The installer installs only Manifest's own pre-commit hook, and never through a link — the newest change; its release is the first CHANGELOG entry that mentions `leads out of the repository`
+## Two fleet files keep their permissions — the newest change; its release is the first CHANGELOG entry that mentions `readable only by its owner`
+
+- *What changed.* Adding a service to a fleet whose `manifest.fleet.config.yaml` has
+  another top-level key after `services:`, and every fleet ship that moved a member and
+  so rewrote `manifest.fleet.snapshot.json`, left that file readable only by its owner
+  (mode `600`). Both files are committed at the fleet root, and Git records no read bits,
+  so nothing showed in a diff. Both now keep the permissions they had.
+- *Who is affected.* Anyone who keeps a fleet root and has added services or shipped the
+  fleet.
+- *What to do.* A file already at `600` stays at `600`, because the permissions it has
+  are now kept. To put back the usual permissions, run, at the fleet root:
+  `chmod 644 manifest.fleet.config.yaml manifest.fleet.snapshot.json`.
+
+## The installer installs only Manifest's own pre-commit hook, and never through a link — its release is the first CHANGELOG entry that mentions `leads out of the repository`
 
 - *What changed.* Three things, all in `install-cli.sh` run inside a Git checkout.
   It installed whatever the checkout's `.git-hooks/pre-commit` held, so in a repository
