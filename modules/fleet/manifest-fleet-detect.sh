@@ -1613,8 +1613,13 @@ append_services_to_manifest() {
         echo "" >> "$tmp_file"
         tail -n "+$abs_line" "$config_file" >> "$tmp_file" || { log_error "Failed to write to temp file"; return 1; }
 
-        mv "$tmp_file" "$config_file" || { log_error "Failed to replace $config_file"; return 1; }
-        # Successful mv — clear cleanup trap
+        # Land through the shared helper, not a bare mv: mktemp makes the temp
+        # 0600 and a rename carries that onto the fleet config, which is
+        # committed at a fleet root (TRACKER §3). The temp is only the source
+        # here: the helper stages its own copy, so the temp is removed after.
+        manifest_replace_file_atomically "$config_file" "$tmp_file" \
+            || { log_error "Failed to replace $config_file"; return 1; }
+        rm -f "$tmp_file"
         trap - RETURN
     else
         # No next section — append to end of file

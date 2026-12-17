@@ -208,6 +208,24 @@ _no_temp_beside() {
 
 # --- the repo itself is no longer a witness -------------------------------------------
 
+@test "append_services_to_manifest: inserting before a later top-level key keeps the fleet config's mode" {
+    # The insert branch built the new file in a mktemp beside the config and
+    # renamed it over with a bare mv, so a 644 manifest.fleet.config.yaml,
+    # committed at a fleet root, came out 0600.
+    source "$TEST_REPO_ROOT/modules/fleet/manifest-fleet-detect.sh"
+    printf 'fleet:\n  name: demo\nservices:\n  a:\n    path: ./a\nsettings:\n  x: 1\n' \
+        > manifest.fleet.config.yaml
+    chmod 644 manifest.fleet.config.yaml
+    run append_services_to_manifest manifest.fleet.config.yaml '  b:
+    path: ./b'
+    [ "$status" -eq 0 ]
+    [ "$(manifest_file_mode manifest.fleet.config.yaml)" = "644" ]
+    # The new service went in before the next top-level key, not at the end.
+    [ "$(grep -n 'path: ./b' manifest.fleet.config.yaml | cut -d: -f1)" -lt \
+      "$(grep -n '^settings:' manifest.fleet.config.yaml | cut -d: -f1)" ]
+    _no_temp_beside "$SCRATCH/manifest.fleet.config.yaml"
+}
+
 @test "no tracked file in this repo is owner-only (the eight §3 names were repaired)" {
     # The clone's umask is the baseline, not a literal 644: a checkout made
     # under umask 077 is owner-only everywhere and that is the user's choice,
