@@ -1,5 +1,16 @@
 # Changelog
 
+## [70.1.1] - 2026-12-18
+
+**Release Type:** Patch
+
+### Changes
+
+- Docs(tracker): file §70(e), a run that finds robots.txt and ai.txt present reports that it created them
+- Fix(init): a ship or init no longer reports existing robots.txt and ai.txt as created (§70(e))
+- Docs(tracker): record §70(e) as fixed, with the versions that still carry it
+
+
 ## [70.1.0] - 2026-12-18
 
 **Release Type:** Minor
@@ -130,19 +141,3 @@
 - Docs: describe the fleet root's carried documentation, its not-carried report and the key scan (§134)
 - Fix(fleet): never rewrite a fleet root .gitignore whose documentation block has lost its closing marker (§134)
 - Docs(tracker): retire §134 and §87, mark §3(a) fixed, file §135, and correct §2(a)'s scan scope
-
-
-## [66.0.0] - 2026-11-23
-
-**Release Type:** Major
-
-### Changes
-
-- Feat(init)!: generate env files from init repo and status repo --env; remove the manifest env command and the Dockerfile block (§127)
-- Fix(init): refuse a .env.example that is not a readable file instead of writing through it (§131)
-- Test(harness): name the tests allowed to skip in the container leg, replacing the count (§115)
-- Docs: describe env generation under init repo and the removed env command
-- Test: replace echo-into-grep assertions with herestrings and guard the idiom (§90)
-- Docs(tracker): retire §90, §115, §127 and §131; file §128, §129, §130 and §132; extend §106, §109, §110 and §12a
-- Fix: test lists with a herestring so a match is not read as no match under pipefail (§133)
-- Docs(tracker): retire §133; extend §132 with the product guard and the two sites it cannot see; repair the §90 commit pointer
