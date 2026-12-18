@@ -2379,17 +2379,20 @@ EOF
 # file when missing; preserve the real file when it already
 # exists; never overwrite either.
 #
-# Prints space-separated basenames of created files (may be empty).
+# Prints space-separated basenames of created files (may be empty). A file
+# that already existed is not one of them: write_scaffold_no_clobber reports it
+# as "<name>:preserved", and counting that as created made every ship of a repo
+# carrying both files report "Created 2 missing file(s)" (TRACKER §70(e)).
 ensure_crawl_privacy_files() {
     local project_root="${1:-$MANIFEST_CLI_PROJECT_ROOT}"
     local created=()
     local result
 
     result="$(write_scaffold_no_clobber "$project_root/robots.txt" create_default_robots_txt)" || return 1
-    [[ -n "$result" ]] && created+=("$result")
+    [[ -n "$result" && "$result" != *:preserved ]] && created+=("$result")
 
     result="$(write_scaffold_no_clobber "$project_root/ai.txt" create_default_ai_txt)" || return 1
-    [[ -n "$result" ]] && created+=("$result")
+    [[ -n "$result" && "$result" != *:preserved ]] && created+=("$result")
 
     if [[ ${#created[@]} -gt 0 ]]; then
         log_success "Crawl privacy: ${created[*]} (Disallow all — private/safe by default)"
