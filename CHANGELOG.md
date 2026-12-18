@@ -1,5 +1,23 @@
 # Changelog
 
+## [70.1.0] - 2026-12-18
+
+**Release Type:** Minor
+
+### Changes
+
+- Feat(release): the gate runs one test job per CPU, set by release.gate_jobs (auto by default)
+- Docs(tracker): record the gate job count as decided, with both timings, and leave §12a its tier and skip budget
+- Fix(install): install only Manifest's own pre-commit hook, and never through a link that leads out of the repository (§3)
+- Docs: the installer installs only Manifest's own pre-commit hook, and never through a link
+- Docs(tracker): record §3's install_git_hooks source and real-path checks as fixed, and file §146
+- Docs(tracker): record a verdict for each of §3's 34 scratch-path call sites, and size the search by shape
+- Fix(fleet): adding a service no longer leaves manifest.fleet.config.yaml readable only by its owner (§3)
+- Fix(fleet): a fleet ship no longer leaves manifest.fleet.snapshot.json readable only by its owner (§3)
+- Docs: the fleet config and snapshot keep their permissions, and how to repair one already at 600
+- Docs(tracker): record §3's search by shape, its two fleet fixes and three leads, and close the verdict pass
+
+
 ## [70.0.1] - 2026-12-15
 
 **Release Type:** Patch
@@ -128,14 +146,3 @@
 - Docs(tracker): retire §90, §115, §127 and §131; file §128, §129, §130 and §132; extend §106, §109, §110 and §12a
 - Fix: test lists with a herestring so a match is not read as no match under pipefail (§133)
 - Docs(tracker): retire §133; extend §132 with the product guard and the two sites it cannot see; repair the §90 commit pointer
-
-
-## [65.0.0] - 2026-11-20
-
-**Release Type:** Major
-
-### Changes
-
-- Feat(env)!: remove k8s/env rendering and env.secrets; add env export and a reference renderer (§104)
-- Docs: describe env export and the end of k8s/env rendering
-- Docs(tracker): retire §104, extend §105 and §106, file §125 and §126
