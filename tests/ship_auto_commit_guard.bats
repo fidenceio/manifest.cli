@@ -134,6 +134,20 @@ _ship_local() {
     subjects="$(git -C "$repo" log --format=%s)"
     refute grep -q $'\r' <<<"$subjects"
     grep -q 'Bump version to 1.2.4' <<<"$subjects"
+
+    # Everything else the first ship wrote and printed (found by review: the
+    # README and CHANGELOG scaffolds, and two status lines, read VERSION raw).
+    local bodies files
+    bodies="$(git -C "$repo" log --format=%B)"
+    refute grep -q $'\r' <<<"$bodies"
+    refute grep -q $'\r' <<<"$output"
+    files="$(git -C "$repo" ls-files)"
+    grep -qx 'README.md' <<<"$files"
+    grep -qx 'CHANGELOG.md' <<<"$files"
+    local f
+    while IFS= read -r f; do
+        refute grep -q $'\r' "$repo/$f" || { echo "carriage return in $f" >&2; false; }
+    done <<<"$files"
 }
 
 # TRACKER §2(c), version.sync. A list written as a YAML sequence and exported

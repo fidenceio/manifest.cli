@@ -2372,7 +2372,7 @@ manifest_ship_workflow() {
     # to know which version string the docs are moving AWAY from, and by the
     # time it runs VERSION already holds the new one.
     local workflow_previous_version
-    workflow_previous_version="$(cat "$MANIFEST_CLI_PROJECT_ROOT/VERSION" 2>/dev/null || echo 'unknown')"
+    workflow_previous_version="$({ tr -d '\r' < "$MANIFEST_CLI_PROJECT_ROOT/VERSION"; } 2>/dev/null || echo 'unknown')"
     echo "   previous version:  $workflow_previous_version"
     echo ""
 
@@ -2661,7 +2661,7 @@ manifest_ship_workflow() {
         fi
         new_version=""
         if [ -f "VERSION" ]; then
-            new_version=$(cat VERSION)
+            new_version=$(tr -d '\r' < VERSION)
         fi
     fi
 

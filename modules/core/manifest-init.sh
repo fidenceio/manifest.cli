@@ -1698,7 +1698,8 @@ create_default_readme() {
     local project_name
     project_name="$(manifest_repo_display_name "$project_root")"
     local current_version
-    current_version=$(cat "$project_root/VERSION" 2>/dev/null || echo "1.0.0")
+    # CR-safe: a VERSION saved with CRLF must not carry \r into the file (§1(f)).
+    current_version=$({ tr -d '\r' < "$project_root/VERSION"; } 2>/dev/null || echo "1.0.0")
     local docs_dir_name
     docs_dir_name="$(basename "$(get_docs_folder "$project_root")")"
     local timestamp
@@ -1790,7 +1791,8 @@ create_default_changelog() {
     local project_root
     project_root="$(dirname "$changelog_file")"
     local current_version
-    current_version=$(cat "$project_root/VERSION" 2>/dev/null || echo "1.0.0")
+    # CR-safe: a VERSION saved with CRLF must not carry \r into the file (§1(f)).
+    current_version=$({ tr -d '\r' < "$project_root/VERSION"; } 2>/dev/null || echo "1.0.0")
 
     if manifest_is_canonical_repo "$project_root"; then
         cat > "$changelog_file" << EOF

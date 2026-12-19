@@ -221,7 +221,7 @@ bump_version() {
     
     # Read current version
     if [ -f "VERSION" ]; then
-        current_version=$(cat VERSION)
+        current_version=$(tr -d '\r' < VERSION)
     else
         echo "❌ No VERSION file found"
         return 1
