@@ -162,6 +162,15 @@ _fleet_plan_emit_entry() {
     local pinned_commit="${12:-}"
     local submodule_name="${13:-}"
 
+    # The plan file lands at the fleet root, where a root release commits it.
+    # A member origin that names a user and password before its host keeps
+    # its host and path here, never its password (the generate_service_yaml rule, §45;
+    # TRACKER §2, found by review 2026-12-18).
+    if [[ -n "$remote_url" ]]; then
+        remote_url="$(manifest_url_strip_credentials "$remote_url")"
+        manifest_assert_no_embedded_credential "$remote_url" "manifest.fleet.plan.yaml" || return 1
+    fi
+
     echo "  - name: $(_fleet_plan_yaml_quote "$name")"
     echo "    kind: $(_fleet_plan_yaml_quote "$kind")"
     echo "    source_path: $(_fleet_plan_yaml_quote "$source_path")"

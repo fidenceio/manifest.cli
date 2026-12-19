@@ -311,3 +311,82 @@ YAML
     grep -q 'infra' <<<"$porcelain"
     [ ! -e "$SCRATCH/work/shell/infra" ]
 }
+
+# TRACKER §2, found by the review of 2026-12-18. A member whose origin carries a
+# password had it written into manifest.fleet.plan.yaml by `plan fleet -y`, and
+# from there into manifest.fleet.config.yaml by `reconcile fleet -y`. Both
+# files sit at the fleet root, and a root release commits them. The password
+# is assembled at runtime, so no credentialed URL is committed here.
+_cred_member() {
+    local member="$SCRATCH/work/services/api"
+    mkdir -p "$member"
+    git -C "$member" init -q
+    git -C "$member" remote add origin "$1"
+}
+
+_fleet_cred_url()   { printf 'https://%s:%s@git.example.invalid/acme/api.git' "deploy" "s3cretvalue42"; }
+_fleet_plain_url()  { printf 'https://git.example.invalid/acme/api.git'; }
+
+@test "plan and reconcile write a member origin without its password (§2)" {
+    _cred_member "$(_fleet_cred_url)"
+    # Control: the member's origin does carry the password.
+    local stored; stored="$(git -C "$SCRATCH/work/services/api" remote get-url origin)"
+    grep -Fq 's3cretvalue42' <<<"$stored"
+
+    run_manifest plan fleet --yes --name test-fleet
+    [ "$status" -eq 0 ]
+    refute grep -Fq 's3cretvalue42' "$SCRATCH/work/manifest.fleet.plan.yaml"
+    grep -Fq "remote_url: \"$(_fleet_plain_url)\"" "$SCRATCH/work/manifest.fleet.plan.yaml"
+
+    run_manifest reconcile fleet -y
+    [ "$status" -eq 0 ]
+    [ -f "$SCRATCH/work/manifest.fleet.config.yaml" ]
+    refute grep -Fq 's3cretvalue42' "$SCRATCH/work/manifest.fleet.config.yaml"
+    grep -Fq "url: \"$(_fleet_plain_url)\"" "$SCRATCH/work/manifest.fleet.config.yaml"
+}
+
+@test "plan and reconcile keep a plain member origin as it is (positive control)" {
+    _cred_member "$(_fleet_plain_url)"
+
+    run_manifest plan fleet --yes --name test-fleet
+    [ "$status" -eq 0 ]
+    grep -Fq "remote_url: \"$(_fleet_plain_url)\"" "$SCRATCH/work/manifest.fleet.plan.yaml"
+
+    run_manifest reconcile fleet -y
+    [ "$status" -eq 0 ]
+    grep -Fq "url: \"$(_fleet_plain_url)\"" "$SCRATCH/work/manifest.fleet.config.yaml"
+}
+
+@test "reconcile strips a password that a plan file already holds (§2)" {
+    # A plan written by an earlier version still carries it; reconcile is the
+    # writer of the committed config, so it strips on its own account.
+    _cred_member "$(_fleet_cred_url)"
+    cat > "$SCRATCH/work/manifest.fleet.plan.yaml" <<YAML
+plan:
+  schema_version: "1"
+  root: "$SCRATCH/work"
+fleet:
+  name: "test-fleet"
+entries:
+  - name: "api"
+    kind: "git_repo"
+    source_path: "services/api"
+    target_path: "services/api"
+    action: "track"
+    type: "service"
+    has_git: true
+    remote_url: "$(_fleet_cred_url)"
+    branch: "main"
+    version: "0.0.0"
+    submodule: false
+YAML
+    # Control: the plan carries the password.
+    grep -Fq 's3cretvalue42' "$SCRATCH/work/manifest.fleet.plan.yaml"
+
+    run_manifest reconcile fleet -y
+    [ "$status" -eq 0 ]
+    [ -f "$SCRATCH/work/manifest.fleet.config.yaml" ]
+    grep -q '^  api:' "$SCRATCH/work/manifest.fleet.config.yaml"
+    refute grep -Fq 's3cretvalue42' "$SCRATCH/work/manifest.fleet.config.yaml"
+    grep -Fq "url: \"$(_fleet_plain_url)\"" "$SCRATCH/work/manifest.fleet.config.yaml"
+}

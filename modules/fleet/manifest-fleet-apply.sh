@@ -65,6 +65,13 @@ _fleet_plan_service_yaml() {
     local url="$4"
     local submodule="$5"
 
+    # Committed on a root release: the URL keeps its host and path, never a
+    # password (the generate_service_yaml rule, §45; TRACKER §2).
+    if [[ -n "$url" ]]; then
+        url="$(manifest_url_strip_credentials "$url")"
+        manifest_assert_no_embedded_credential "$url" "manifest.fleet.config.yaml" || return 1
+    fi
+
     echo ""
     echo "  $name:"
     echo "    path: \"./$path\""
