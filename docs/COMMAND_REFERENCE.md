@@ -451,6 +451,10 @@ Which files a release writes the version to:
 - `version.sync` updates a `version` field at the **top level** of a JSON, TOML, or
   YAML file. A missing file, a version nested deeper, and an unsupported format are
   each skipped.
+- A `version.sync` value Manifest cannot read as a list stops the release before
+  anything is written. That is a `MANIFEST_CLI_VERSION_SYNC` environment value that
+  spans lines or is written in YAML list form. The preview says the list will not be
+  applied.
 - A read-only scanner uses `modules/catalog/version-handlers.tsv` to recognise known
   package and version files. `manifest status`, `manifest status --json`,
   `manifest doctor`, fleet status, and fleet release plans report what the scanner
@@ -778,7 +782,8 @@ Set `env.prefix: off` to turn the policy off.
 
 You can choose how strictly the policy is enforced. `env.naming_enforcement` is `strict`
 by default, which blocks. `warn` only reports the violations. `env.naming_allow` takes
-more allowed entries, separated by commas. An entry that ends in `_` is treated as a
+more allowed entries, separated by commas. A `MANIFEST_CLI_ENV_NAMING_ALLOW` value that
+spans lines or is written in YAML list form fails the check and is named in its output. An entry that ends in `_` is treated as a
 prefix.
 
 The starter variables `init repo` writes into a new spec follow the configured prefix.

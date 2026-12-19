@@ -436,6 +436,11 @@ level** of a JSON, TOML, or YAML file. It skips three cases: a file that does no
 exist, a file whose version is nested deeper, and a format it does not handle. It never
 creates a file.
 
+Write the list as one comma-separated line, or as a YAML list in `manifest.config.yaml`.
+A `MANIFEST_CLI_VERSION_SYNC` environment value must be the one-line form. A multi-line
+or bracketed value there stops `manifest ship` before anything is written, and the
+message names the setting.
+
 You can choose how much Manifest tells you about the files it found:
 
 ```yaml

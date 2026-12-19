@@ -395,6 +395,8 @@ cloud:
 # Security
 # -----------------------------------------------------------------------------
 security:
+  # Comma-separated. An entry holding spaces, semicolons or quotes is scanned
+  # under every reading, so a list separated the wrong way still finds its files.
   private_files: ".env,.env.development,.env.test,.env.production,.env.staging,manifest.config.local.yaml"
 
 # -----------------------------------------------------------------------------

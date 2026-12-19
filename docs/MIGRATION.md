@@ -12,7 +12,97 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Two fleet files keep their permissions — the newest change; its release is the first CHANGELOG entry that mentions `readable only by its owner`
+## Fleet files no longer record a member's origin password — the newest change; its release is the first CHANGELOG entry that mentions `member origin's password`
+
+- *What changed.* `manifest plan fleet -y` wrote each member's origin URL into
+  `manifest.fleet.plan.yaml`, and `manifest reconcile fleet -y` copied it into
+  `manifest.fleet.config.yaml`. When that URL was written as
+  `https://<user>:<password>@host/…`, both files held the password, and both sit at the
+  fleet root, which a fleet root release commits and pushes. Both commands now write
+  `https://host/…`, which still clones: Git asks your credential helper for the secret.
+- *Who is affected.* Anyone who ran either command in a fleet with a member whose origin
+  carries a password or token.
+- *What to do.* Search both files, and the fleet root's history, for the password:
+  `git log -p -- manifest.fleet.plan.yaml manifest.fleet.config.yaml`. If it is there and
+  was pushed, treat it as exposed and replace it. Then take it out of the member's origin:
+  use a credential helper or an SSH remote.
+
+## A release and `manifest doctor` no longer print a password held in the origin URL — its release is the first CHANGELOG entry that mentions `origin URL's password`
+
+- *What changed.* When a repository's `origin` is written as
+  `https://<user>:<password>@host/…`, every `manifest ship` printed that URL whole on
+  its `git repo:` line, and `manifest doctor` printed it on its `Origin remote` line.
+  Both, and five more lines that print a remote, now show
+  `https://[REDACTED]@host/…`. A URL without a password prints as before.
+- *Who is affected.* Anyone whose `origin`, or another remote, carries a password or
+  token in the URL, and who has kept or shared the output of a ship or of
+  `manifest doctor`: a terminal log, a CI log, a pasted report.
+- *What to do.* Treat a credential that appeared in such output as exposed and replace
+  it. Then take it out of the URL: use a credential helper or an SSH remote.
+
+## A private-file list written with spaces, semicolons or quotes is scanned — its release is the first CHANGELOG entry that mentions `separated by spaces, semicolons or quotes`
+
+- *What changed.* `security.private_files` is a comma-separated list. Written as
+  `.env mysecret.txt`, as `.env;mysecret.txt`, or with quotes around each name, it was
+  read as names that match no file, and `manifest security` and the pre-commit check
+  reported a clean repository while a listed file was tracked. Each entry is now read
+  every way it can be: as written, without surrounding quotes, and as each piece
+  between spaces, tabs and semicolons.
+- *Who is affected.* Anyone whose list is not separated by commas. The check can now
+  fail where it passed, because it finds a file it was told to look for.
+- *What to do.* If the check now names a tracked file, that file is in your list and in
+  Git: remove it from Git, or from the list. Write the list with commas.
+
+## A list Manifest cannot read stops the release instead of being cut short — its release is the first CHANGELOG entry that mentions `refused by name`
+
+- *What changed.* Two settings are comma-separated lists: `version.sync` and
+  `env.naming_allow`. Set through the environment (`MANIFEST_CLI_VERSION_SYNC`,
+  `MANIFEST_CLI_ENV_NAMING_ALLOW`) as a multi-line value or in YAML list form
+  (`- a`, `[a, b]`), each was cut to its first line. For `version.sync` that line named
+  no file, so the release bumped `VERSION`, printed one "not found" line, and committed
+  your `package.json` one version behind. Now `manifest ship` stops before it writes
+  anything and names the setting, and the naming check fails and names it.
+- *Who is affected.* Anyone who exports either variable in a form other than one
+  comma-separated line. A list in `manifest.config.yaml` is not affected, in either
+  the comma form or the YAML list form.
+- *What to do.* Write the value as one line: `MANIFEST_CLI_VERSION_SYNC="package.json, app/package.json"`.
+  If a past release went out with a package file behind `VERSION`, set its version by
+  hand once; the next release keeps it in step.
+
+## Uninstall and reinstall keep your shell profile's permissions and your own PATH line — its release is the first CHANGELOG entry that mentions `user's own PATH line`
+
+- *What changed.* `manifest uninstall`, `manifest reinstall` and the installer remove
+  the lines Manifest added to `~/.zshrc`, `~/.bashrc` and the other profiles. That
+  rewrite left the profile readable only by its owner (mode `600`), and it removed any
+  `export PATH=` line that mentioned `.local/bin`, including one you wrote yourself,
+  such as `export PATH="$HOME/.local/bin:$PATH"`. It now keeps the profile's
+  permissions, removes only the exact line the installer writes, makes a backup only
+  when it changes the file, and leaves the profile untouched when the rewrite fails. A
+  profile that is a link, such as one kept in a dotfiles folder, is no longer replaced
+  by a regular file: it is left as it is, and the output says to remove Manifest's line
+  from the file the link points to.
+- *Who is affected.* Anyone who has run an install, uninstall or reinstall and whose
+  profile had a PATH line of their own for `~/.local/bin`. Tools installed there, such
+  as pipx, may have dropped off the PATH.
+- *What to do.* Look in your profile for the line and put it back if it is gone. Each
+  earlier rewrite left a copy beside the profile, named
+  `<profile>.manifest-backup-<date>-<time>`. To restore the usual permissions:
+  `chmod 644 ~/.zshrc`.
+
+## A release keeps a changelog that carries the old generator's marker — its release is the first CHANGELOG entry that mentions `old generator marker`
+
+- *What changed.* When the root `CHANGELOG.md` contained the phrase
+  `Generated by Manifest CLI v`, a release replaced the whole file with a `# Changelog`
+  heading and the new entry. Nothing in current Manifest writes that phrase, so it came
+  from a file an old version generated, or from a person. Every existing changelog now
+  keeps its text below the new entry.
+- *Who is affected.* Anyone whose `CHANGELOG.md` carried that phrase when they
+  released with a version older than this one. It happened once per repository, on the
+  first such release.
+- *What to do.* If earlier entries are missing from your changelog, they are in Git:
+  `git log -p -- CHANGELOG.md` shows the release commit that removed them.
+
+## Two fleet files keep their permissions — its release is the first CHANGELOG entry that mentions `readable only by its owner`
 
 - *What changed.* Adding a service to a fleet whose `manifest.fleet.config.yaml` has
   another top-level key after `services:`, and every fleet ship that moved a member and
