@@ -122,15 +122,18 @@ _ship_local() {
     # Control: the fixture does carry the carriage return, in the tree and in
     # the commit git stored.
     grep -q $'\r' "$repo/VERSION"
-    git -C "$repo" show HEAD:VERSION | grep -q $'\r'
+    local stored subjects
+    stored="$(git -C "$repo" show HEAD:VERSION)"
+    grep -q $'\r' <<<"$stored"
 
     _ship_local "$repo"
 
     [ "$status" -eq 0 ] || { echo "$output" >&2; false; }
     [ "$(cat "$repo/VERSION")" = "1.2.4" ]
     refute grep -q $'\r' "$repo/VERSION"
-    [ -z "$(git -C "$repo" log --format=%s | grep $'\r' || true)" ]
-    git -C "$repo" log --format=%s | grep -q 'Bump version to 1.2.4'
+    subjects="$(git -C "$repo" log --format=%s)"
+    refute grep -q $'\r' <<<"$subjects"
+    grep -q 'Bump version to 1.2.4' <<<"$subjects"
 }
 
 # TRACKER §2(c), version.sync. A list written as a YAML sequence and exported

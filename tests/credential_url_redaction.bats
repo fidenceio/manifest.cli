@@ -319,7 +319,8 @@ _run_cli_offline() {
 @test "ship: the run banner does not print a credentialed origin (§2)" {
     local repo; repo="$(_cred_origin_repo ship-cred "$(cred_url)")"
     # Control: the fixture carries the credential, so a leak is possible.
-    git -C "$repo" remote get-url origin | grep -Fq "$(cred_needle)"
+    local stored; stored="$(git -C "$repo" remote get-url origin)"
+    grep -Fq "$(cred_needle)" <<<"$stored"
 
     _run_cli_offline "$repo" ship repo patch --local -y
 
@@ -360,13 +361,18 @@ _run_cli_offline() {
     # The shape all three leaking banner lines had: an echo or printf whose
     # text is a `remote get-url` substitution. A URL held in a variable and
     # printed later is out of this test's sight; the two tests above run those.
-    local hits
-    hits="$(grep -rn -E '(echo|printf).*remote get-url' \
+    #
+    # One scan, read twice. No --include: BusyBox grep rejects it, and behind
+    # `|| true` that rejection read as "no raw prints" on Alpine. The file
+    # filter is on the name grep prints instead.
+    local all hits
+    all="$(grep -rnH -E '(echo|printf).*remote get-url' \
         "$TEST_REPO_ROOT/modules" "$TEST_REPO_ROOT/scripts" \
         "$TEST_REPO_ROOT/install-cli.sh" "$TEST_REPO_ROOT/uninstall-cli.sh" \
-        --include='*.sh' | grep -v 'manifest_redact' | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+        | grep -E '^[^:]+\.sh:[0-9]+:' || true)"
+    # Control first: the scan finds the redacted lines, so an empty result
+    # below is not a search that looked at nothing.
+    [ "$(grep -c 'manifest_redact' <<<"$all")" -ge 4 ]
+    hits="$(grep -v 'manifest_redact' <<<"$all" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
     [ -z "$hits" ] || { printf 'raw remote URL print:\n%s\n' "$hits" >&2; false; }
-    # Control: the pattern finds the redacted lines, so an empty result above
-    # is not a search that looked at nothing.
-    [ "$(grep -rn -E '(echo|printf).*remote get-url' "$TEST_REPO_ROOT/modules" --include='*.sh' | grep -c 'manifest_redact')" -ge 4 ]
 }
