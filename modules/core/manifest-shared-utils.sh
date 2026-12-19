@@ -494,9 +494,10 @@ manifest_assert_no_embedded_credential() {
 # means --file-system and prints unrelated numbers, so the digit check is what
 # makes the fallback safe rather than merely lucky.
 #
-# NOTE: `_manifest_install_file_mode` in install-cli.sh is a deliberate twin of
-# this function, not drift. The installer runs before any module exists on the
-# machine, so it cannot source this file. Change both together.
+# NOTE: `manifest_install_paths_file_mode` in manifest-install-paths.sh is a
+# deliberate twin of this function, not drift. The installer sources that
+# module (and not this one) from its own tree, and the profile rewrite there
+# runs with only that module loaded. Change both together.
 # -----------------------------------------------------------------------------
 manifest_file_mode() {
     local path="$1" mode

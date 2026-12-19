@@ -223,6 +223,82 @@ EOF
     [ "$backups" = "1" ]
 }
 
+# --- §3(g): the profile rewrite lands like every other user-file write --------
+
+@test "cleanup_profile_entries keeps the profile's permission bits (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    chmod 644 "$SANDBOX_HOME/.zshrc"
+
+    run -0 manifest_install_paths_cleanup_profile_entries 0 0
+    refute grep -q 'MANIFEST_CLI_FAKE' "$SANDBOX_HOME/.zshrc"
+    [ "$(manifest_install_paths_file_mode "$SANDBOX_HOME/.zshrc")" = "644" ]
+}
+
+@test "cleanup_profile_entries stages beside the profile, not in the shared scratch dir (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    # A TMPDIR that is a regular file: no scratch directory can be made under
+    # it, as root or not. The rewrite must not depend on one.
+    : > "$BATS_TEST_TMPDIR/not-a-dir"
+    TMPDIR="$BATS_TEST_TMPDIR/not-a-dir" run -0 manifest_install_paths_cleanup_profile_entries 0 0
+    refute grep -q 'MANIFEST_CLI_FAKE' "$SANDBOX_HOME/.zshrc"
+    grep -q "alias ll='ls -la'" "$SANDBOX_HOME/.zshrc"
+    # Nothing staged is left beside it.
+    refute ls "$SANDBOX_HOME"/.zshrc.manifest-rewrite.* >/dev/null 2>&1
+}
+
+@test "cleanup_profile_entries leaves the profile untouched when the filter fails (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    local before
+    before="$(sha256_of "$SANDBOX_HOME/.zshrc")"
+    # grep exits 2 on a read or write error. `|| true` used to read that as
+    # success, and the partial (here empty) output was renamed over the rc.
+    grep() { return 2; }
+
+    run manifest_install_paths_cleanup_profile_entries 0 0
+    unset -f grep
+    [ "$(sha256_of "$SANDBOX_HOME/.zshrc")" = "$before" ]
+    grep -q 'left unchanged' <<<"$output"
+    refute ls "$SANDBOX_HOME"/.zshrc.manifest-backup-* >/dev/null 2>&1
+}
+
+@test "cleanup_profile_entries removes the installer's PATH line and keeps the user's own (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    HOME="$SANDBOX_HOME"
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    # Exactly what configure_path in install-cli.sh appends: the directory
+    # expanded, $PATH literal.
+    local installer_line user_line
+    installer_line="export PATH=\"$(manifest_install_paths_user_bin_dir):\$PATH\""
+    user_line='export PATH="$HOME/.local/bin:$PATH"'
+    {
+        printf '%s\n' '# user content'
+        printf '%s\n' "$user_line"
+        printf '%s\n' 'export PATH="$HOME/.local/bin/pipx:$HOME/.cargo/bin:$PATH"'
+        printf '%s\n' "$installer_line"
+    } > "$SANDBOX_HOME/.zshrc"
+
+    run -0 manifest_install_paths_cleanup_profile_entries 0 0
+    refute grep -qxF -- "$installer_line" "$SANDBOX_HOME/.zshrc"
+    grep -qxF -- "$user_line" "$SANDBOX_HOME/.zshrc"
+    grep -qxF -- 'export PATH="$HOME/.local/bin/pipx:$HOME/.cargo/bin:$PATH"' "$SANDBOX_HOME/.zshrc"
+    grep -qxF -- '# user content' "$SANDBOX_HOME/.zshrc"
+}
+
+@test "install-cli.sh's profile cleanup is the module's, not a second copy (TRACKER §3(g))" {
+    local body
+    body="$(awk '/^cleanup_environment_variables\(\) \{/{s=1} s{print} s&&/^\}/{exit}' "$TEST_REPO_ROOT/install-cli.sh")"
+    [ -n "$body" ]
+    grep -q 'manifest_install_paths_cleanup_profile_entries' <<<"$body"
+    refute grep -q 'grep -v' <<<"$body"
+}
+
 @test "cleanup_profile_entries refuses to operate outside BATS_TEST_TMPDIR (tripwire armed)" {
     source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
     # Seed a profile-shaped file OUTSIDE BATS_TEST_TMPDIR.

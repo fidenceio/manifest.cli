@@ -1170,8 +1170,36 @@ manifest_install_paths_assert_destructive_brew_safe() {
 # Manifest prefix used before namespacing, so uninstall sweeps stale exports
 # from pre-namespace installs. All non-uninstall code must scope to the
 # MANIFEST_CLI namespace.
+#
+# The user-bin PATH line is matched exactly as configure_path in install-cli.sh
+# writes it: `export PATH="<that directory, expanded>:$PATH"`. It used to be any
+# `export PATH=…\.local/bin…PATH`, which also took a user's own
+# `export PATH="$HOME/.local/bin:$PATH"` — the line pipx and many other tools
+# need — out of the profile on every install and uninstall (TRACKER §3(g)).
 manifest_install_paths_profile_line_regex() {
-    echo '^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\.manifest-cli|export[[:space:]]+PATH=.*\.local/bin.*PATH|(\.|source)[[:space:]]+.*manifest)'
+    local bin_ere
+    bin_ere="$(printf '%s' "$(manifest_install_paths_user_bin_dir)" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
+    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*manifest)"
+}
+
+# Permission bits of a path, octal, from GNU or BSD stat; returns 1 when
+# neither can say. Shared by install-cli.sh and the profile rewrite below.
+# Both dialects are tried because the wrong one exits non-zero on the other
+# platform: GNU/busybox is `stat -c %a`, BSD/macOS is `stat -f %Lp`. GNU's `-f`
+# means --file-system and prints unrelated numbers, so the digit check is what
+# makes the fallback safe. A twin of manifest_file_mode (manifest-shared-utils.sh).
+manifest_install_paths_file_mode() {
+    local path="$1" mode
+    [ -e "$path" ] || return 1
+    if mode="$(stat -c '%a' "$path" 2>/dev/null)" && [ -n "$mode" ] && [ -z "${mode//[0-7]/}" ]; then
+        printf '%s\n' "$mode"
+        return 0
+    fi
+    if mode="$(stat -f '%Lp' "$path" 2>/dev/null)" && [ -n "$mode" ] && [ -z "${mode//[0-7]/}" ]; then
+        printf '%s\n' "$mode"
+        return 0
+    fi
+    return 1
 }
 
 # Canonical implementation of the shell-profile sweep. Both install-cli.sh
@@ -1198,26 +1226,64 @@ manifest_install_paths_cleanup_profile_entries() {
     local profile_regex
     profile_regex="$(manifest_install_paths_profile_line_regex)"
 
-    local profile_file backup_file temp_file
+    # The rewrite lands the way every write onto a user-owned file must
+    # (TRACKER §3(g)): staged BESIDE the profile, never in the shared scratch
+    # dir — on Linux that is a world-visible /tmp path whose owner could swap
+    # the staged file between the compare and the rename, putting arbitrary
+    # content into ~/.zshrc — with the profile's own mode reapplied (mktemp is
+    # 0600), a filter failure refused rather than renamed over the profile,
+    # and the backup and the rename both checked. A warning is printed even
+    # when quiet: a profile left unchanged must never look cleaned.
+    local profile_file backup_file temp_file mode filter_status
     while IFS= read -r profile_file; do
         [ -n "$profile_file" ] || continue
         [ -f "$profile_file" ] || continue
         if ! manifest_install_paths_assert_destructive_target_safe "$profile_file" "profile-rewrite"; then
             continue
         fi
-        backup_file="${profile_file}.manifest-backup-$(date +%Y%m%d-%H%M%S)"
-        cp "$profile_file" "$backup_file"
-        temp_file=$(mktemp "$(manifest_make_scratch_path system)/tmp.XXXXXXXX")
-        grep -v -E "$profile_regex" "$profile_file" > "$temp_file" || true
-        if ! cmp -s "$profile_file" "$temp_file"; then
-            mv "$temp_file" "$profile_file"
-            if [ "$quiet" != "1" ]; then
-                echo "  ✅ Cleaned: $profile_file (backup: $backup_file)"
-            fi
-            removed_count=$((removed_count + 1))
-        else
-            rm -f "$temp_file" "$backup_file"
+        if ! mode="$(manifest_install_paths_file_mode "$profile_file")"; then
+            echo "  ⚠️  Could not read permissions of $profile_file — left unchanged"
+            continue
         fi
+        if ! temp_file="$(mktemp "${profile_file}.manifest-rewrite.XXXXXX" 2>/dev/null)"; then
+            echo "  ⚠️  Could not stage rewrite beside $profile_file — left unchanged"
+            continue
+        fi
+
+        filter_status=0
+        grep -v -E "$profile_regex" "$profile_file" > "$temp_file" || filter_status=$?
+        # grep exits 1 when it selected nothing (every line was ours): an
+        # emptied profile is a legitimate result. 2 or more is a real read or
+        # write failure, and its output is partial.
+        if [ "$filter_status" -gt 1 ]; then
+            rm -f "$temp_file"
+            echo "  ⚠️  Rewrite of $profile_file failed (grep exit $filter_status) — left unchanged"
+            continue
+        fi
+        if cmp -s "$profile_file" "$temp_file"; then
+            rm -f "$temp_file"
+            continue
+        fi
+        if ! chmod "$mode" "$temp_file" 2>/dev/null; then
+            rm -f "$temp_file"
+            echo "  ⚠️  Could not set mode $mode on the rewrite of $profile_file — left unchanged"
+            continue
+        fi
+        backup_file="${profile_file}.manifest-backup-$(date +%Y%m%d-%H%M%S)"
+        if ! cp -p "$profile_file" "$backup_file" 2>/dev/null; then
+            rm -f "$temp_file"
+            echo "  ⚠️  Could not back up $profile_file — left unchanged"
+            continue
+        fi
+        if ! mv -f "$temp_file" "$profile_file" 2>/dev/null; then
+            rm -f "$temp_file"
+            echo "  ⚠️  Could not replace $profile_file — left unchanged (backup: $backup_file)"
+            continue
+        fi
+        if [ "$quiet" != "1" ]; then
+            echo "  ✅ Cleaned: $profile_file (backup: $backup_file)"
+        fi
+        removed_count=$((removed_count + 1))
     done < <(manifest_install_paths_shell_profiles)
 
     if [ "$quiet" != "1" ]; then

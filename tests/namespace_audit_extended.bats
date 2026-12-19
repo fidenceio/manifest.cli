@@ -86,7 +86,7 @@ _namespace_scan_offenders() {
     local -a allowlist=(
         # install-cli.sh — comment on the cleanup_environment_variables helper
         #   that strips legacy MANIFEST_* exports from shell profiles.
-        $'install-cli.sh\tStrip MANIFEST_* exports and manifest-related'
+        $'install-cli.sh\tStrip MANIFEST_* exports and the installer'
         # install-cli.sh — comment in the post-uninstall residue sweep that
         #   strips stale MANIFEST_* exports.
         $'install-cli.sh\tStrip any residual MANIFEST_* exports'
