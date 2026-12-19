@@ -383,6 +383,80 @@ git:
     grep -q "mysecret.txt is tracked by Git" <<<"$output"
 }
 
+# TRACKER §2's lead, reproduced 2026-12-18: a list separated by anything other
+# than commas is one line with no YAML residue, so the refusal never fires. It
+# split into names that match no file and the scan passed over a tracked
+# secret. A space is legal in a file name, so these shapes are not refused:
+# every reading of the entry is scanned instead.
+@test "exported env: a space-separated list still catches the tracked private file (§2)" {
+    track_file "mysecret.txt"
+    set_private_files_env ".env mysecret.txt"
+
+    run check_git_tracking "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "mysecret.txt is tracked by Git" <<<"$output"
+}
+
+@test "exported env: a semicolon-separated list still catches the tracked private file (§2)" {
+    track_file "mysecret.txt"
+    set_private_files_env ".env;mysecret.txt"
+
+    run check_git_tracking "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "mysecret.txt is tracked by Git" <<<"$output"
+}
+
+@test "exported env: quoted entries, and a value quoted whole, still catch the tracked private file (§2)" {
+    track_file "mysecret.txt"
+    local value
+    for value in '".env","mysecret.txt"' "'.env','mysecret.txt'" '".env,mysecret.txt"' '".env" "mysecret.txt"'; do
+        set_private_files_env "$value"
+        run check_git_tracking "$PROJ"
+        [ "$status" -ne 0 ] || { echo "passed over a tracked file with: $value" >&2; false; }
+        grep -q "mysecret.txt is tracked by Git" <<<"$output"
+    done
+}
+
+@test "exported env: check_environment_file_security reads the same widened list (§2)" {
+    printf 'SECRET=1\n' > "$PROJ/mysecret.txt"
+    set_private_files_env ".env mysecret.txt"
+
+    run check_environment_file_security "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "mysecret.txt exists but is NOT ignored" <<<"$output"
+}
+
+@test "CONTROL: a file name that really contains a space is still scanned as written (§2)" {
+    # The reason these shapes are widened and not refused. Refusing a space
+    # would make this legal entry impossible to list.
+    track_file "my secret.txt"
+    set_private_files_env ".env,my secret.txt"
+
+    run _manifest_security_private_env_files
+    [ "$status" -eq 0 ]
+    [ "$(sed -n 1,2p <<<"$output")" = $'.env\nmy secret.txt' ]
+
+    run check_git_tracking "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "my secret.txt is tracked by Git" <<<"$output"
+}
+
+@test "the widened list does not invent findings: a clean repo passes, and no name repeats (§2)" {
+    printf 'x\n' > "$PROJ/readme.txt"
+    git -C "$PROJ" add readme.txt
+    git -C "$PROJ" -c user.name=t -c user.email=t@t commit -qm "readme"
+    set_private_files_env '".env" mysecret.txt;.env, .env'
+
+    run check_git_tracking "$PROJ"
+    [ "$status" -eq 0 ]
+
+    run _manifest_security_private_env_files
+    [ "$status" -eq 0 ]
+    [ "$(sort <<<"$output" | uniq -d)" = "" ]
+    grep -qx '.env' <<<"$output"
+    grep -qx 'mysecret.txt' <<<"$output"
+}
+
 @test "exported env: the real process-env route reaches the refusal, outranking good YAML" {
     # The three tests above set the variable inside this process, which isolates
     # the consumer guard but assumes the shape can actually get there. This one

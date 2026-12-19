@@ -289,7 +289,8 @@ _manifest_version_sync_targets() {
     # A value exported into the process never passes the YAML loader; written
     # as a YAML sequence, a bare comma split took its first line as the one
     # target (`- package.json`), which matches no file, and the sync was
-    # skipped without a word. Emit nothing and say why; the ship asks
+    # skipped behind one "not found" warning line while the release went on.
+    # Emit nothing and say why; the ship asks
     # manifest_version_sync_report_unusable before it writes anything.
     local reason=""
     if declare -F manifest_comma_list_malformed_reason >/dev/null 2>&1 \

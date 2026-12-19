@@ -111,7 +111,8 @@ _ship_local() {
 # TRACKER §2(c), version.sync. A list written as a YAML sequence and exported
 # into the process was split on commas and its first line taken as the one
 # target, a name that matches no file: the ship bumped VERSION, skipped the
-# sync without a word, and committed a package.json a version behind. The
+# sync behind one "not found" warning line, and committed a package.json a
+# version behind. The
 # refusal is the ship's earliest halt, ahead of the scaffold check, the gate,
 # the auto-commit and the bump.
 _mk_dirty_repo_with_package() {

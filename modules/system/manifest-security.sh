@@ -100,13 +100,41 @@ _manifest_security_private_env_files() {
         return 1
     fi
 
-    local item
-    local -a _manifest_security_files=()
+    # A list separated by something other than commas is still one line with
+    # no YAML residue, so the refusal above cannot see it: ".env mysecret.txt",
+    # ".env;mysecret.txt" and '".env","mysecret.txt"' each split into names
+    # that match no file, and the scan reported a clean repository over a
+    # tracked secret (TRACKER §2, measured 2026-12-18). These shapes cannot be
+    # refused the way YAML residue is, because a space is a legal character in
+    # a file name. So every reading is scanned: the entry as written, the entry
+    # without surrounding quotes, and each piece between spaces, tabs and
+    # semicolons. The scan only ever widens. A name that exists and is listed
+    # as written is still found first; an extra candidate costs a finding only
+    # when a file of that name is itself present and tracked or unignored.
+    local item piece candidate seen=$'\n'
+    local -a _manifest_security_files=() _manifest_security_pieces=() _manifest_security_split=()
     IFS=',' read -r -a _manifest_security_files <<< "$raw"
     for item in "${_manifest_security_files[@]}"; do
         item="${item#"${item%%[![:space:]]*}"}"
         item="${item%"${item##*[![:space:]]}"}"
-        [ -n "$item" ] && printf '%s\n' "$item"
+        [ -n "$item" ] || continue
+        _manifest_security_pieces=("$item")
+        _manifest_security_split=()
+        IFS=$' \t;' read -r -a _manifest_security_split <<< "$item"
+        if [ "${#_manifest_security_split[@]}" -gt 1 ]; then
+            _manifest_security_pieces+=("${_manifest_security_split[@]}")
+        fi
+        for piece in "${_manifest_security_pieces[@]}"; do
+            candidate="$piece"
+            while [[ "$candidate" == [\"\']* ]]; do candidate="${candidate#?}"; done
+            while [[ "$candidate" == *[\"\'] ]]; do candidate="${candidate%?}"; done
+            for candidate in "$piece" "$candidate"; do
+                [ -n "$candidate" ] || continue
+                case "$seen" in *$'\n'"$candidate"$'\n'*) continue ;; esac
+                seen+="${candidate}"$'\n'
+                printf '%s\n' "$candidate"
+            done
+        done
     done
 }
 

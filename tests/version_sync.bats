@@ -51,8 +51,8 @@ write_version() { echo "$1" > VERSION; }
 # A value exported into the process never passes the YAML loader. Written as a
 # YAML list it reached this splitter whole, and a bare comma split took its
 # first line: `- package.json`, a name that matches no file, so the target was
-# skipped without a word and the release went out with package.json a version
-# behind.
+# skipped behind one "not found" warning line and the release went out with
+# package.json a version behind.
 
 @test "version-sync: splitter refuses a block list, naming the shape, and emits no target (§2(c))" {
     export MANIFEST_CLI_VERSION_SYNC=$'- package.json\n- app/package.json'
