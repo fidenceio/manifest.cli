@@ -368,6 +368,25 @@ gitignore_line_of() {
     [[ "$output" == *'!.env.example'* ]]
 }
 
+@test "this repo has every file Manifest's own 'initialized' check requires (TRACKER §1(d))" {
+    # `.env.example` was the one file of the eight this repo lacked, so the
+    # check that lets `init fleet` pass over an initialized member could never
+    # be true here. It is the starter the product writes for a repository whose
+    # spec declares no variables, written by create_default_env_example.
+    #
+    # Control: the check can say no. An empty directory is not initialized.
+    local empty; empty="$(mk_scratch)"
+    run manifest_repo_scaffold_is_complete "$empty"
+    [ "$status" -ne 0 ]
+    rm -rf "$empty"
+
+    run manifest_repo_scaffold_is_complete "$TEST_REPO_ROOT"
+    [ "$status" -eq 0 ]
+    # Present is not enough: an untracked file satisfies the check on one
+    # machine and on no other checkout.
+    git -C "$TEST_REPO_ROOT" ls-files --error-unmatch .env.example >/dev/null
+}
+
 @test "no retired scaffold sidecar is tracked here (TRACKER §1(e))" {
     # The `*.manifest` merge-reference mechanism was deleted; three of its files
     # stayed tracked in this repo, read by nothing, one of them a hand-kept

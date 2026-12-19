@@ -108,6 +108,31 @@ _ship_local() {
     [ "$(cat "$repo/notes.md")" = "operator work in progress" ]
 }
 
+# TRACKER §1(f). The canonical repo pins VERSION to LF in its .gitattributes.
+# No repository Manifest manages has that file and Manifest does not write
+# one: a blanket `* text=auto` would change how git normalizes every file in
+# somebody else's repository. What protects them is the reader. A VERSION saved
+# or checked out with CRLF is read without its carriage return, so the next
+# version is clean and the file is written back with LF.
+@test "a CRLF VERSION in a repo with no .gitattributes ships a clean next version (§1(f))" {
+    local repo; repo="$(_mk_dirty_repo)"
+    printf '1.2.3\r\n' > "$repo/VERSION"
+    git -C "$repo" commit -qam "VERSION saved with CRLF"
+    [ ! -e "$repo/.gitattributes" ]
+    # Control: the fixture does carry the carriage return, in the tree and in
+    # the commit git stored.
+    grep -q $'\r' "$repo/VERSION"
+    git -C "$repo" show HEAD:VERSION | grep -q $'\r'
+
+    _ship_local "$repo"
+
+    [ "$status" -eq 0 ] || { echo "$output" >&2; false; }
+    [ "$(cat "$repo/VERSION")" = "1.2.4" ]
+    refute grep -q $'\r' "$repo/VERSION"
+    [ -z "$(git -C "$repo" log --format=%s | grep $'\r' || true)" ]
+    git -C "$repo" log --format=%s | grep -q 'Bump version to 1.2.4'
+}
+
 # TRACKER §2(c), version.sync. A list written as a YAML sequence and exported
 # into the process was split on commas and its first line taken as the one
 # target, a name that matches no file: the ship bumped VERSION, skipped the

@@ -13,11 +13,10 @@
 completions/_manifest text eol=lf
 .git-hooks/pre-commit text eol=lf
 
-# Files the CLI reads byte-wise: VERSION feeds every version string, the TSVs
-# are parsed line- and tab-wise, the epoch file is compared numerically.
+# Files the CLI reads byte-wise: VERSION feeds every version string, and the
+# TSVs are parsed line- and tab-wise.
 VERSION text eol=lf
 *.tsv   text eol=lf
-*.epoch text eol=lf
 
 # Consumed by external LF-expecting tools (Homebrew, docker build).
 *.rb          text eol=lf
