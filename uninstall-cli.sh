@@ -173,7 +173,15 @@ else
         "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.zsh_profile"
         "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"
     )
-    PROFILE_LINE_REGEX='^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\.manifest-cli|export[[:space:]]+PATH=.*\.local/bin.*PATH|(\.|source)[[:space:]]+.*manifest)'
+    # The same pattern manifest_install_paths_profile_line_regex builds, kept
+    # equal to it by a test. The PATH alternative matches only the line the
+    # installer writes, `export PATH="<home>/.local/bin:$PATH"` with the home
+    # folder expanded; it used to be any `export PATH=…\.local/bin…PATH`, which
+    # took a user's own `export PATH="$HOME/.local/bin:$PATH"` out of the
+    # profile (TRACKER §3(g)).
+    _bin_ere="$(printf '%s' "$HOME/.local/bin" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
+    PROFILE_LINE_REGEX="^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${_bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*manifest)"
+    unset _bin_ere
     BREW_FORMULA="fidenceio/tap/manifest"
     BREW_TAP="fidenceio/tap"
     # Without the module there is no way to tell the runtime from the user's
@@ -669,6 +677,13 @@ apply_plan() {
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         if ! manifest_install_paths_assert_destructive_target_safe "$f" "profile-rewrite"; then
+            continue
+        fi
+        # A link is not rewritten: the rename would replace it with a regular
+        # file carrying the link's own mode (777 on Linux) and leave the line in
+        # the file it points to (TRACKER §3(g)).
+        if [ -L "$f" ]; then
+            print_warning "$f is a link — left unchanged; remove Manifest's lines from the file it points to"
             continue
         fi
         # Stage the rewrite BESIDE the target, never in the shared system temp

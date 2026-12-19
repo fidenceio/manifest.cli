@@ -495,9 +495,9 @@ manifest_assert_no_embedded_credential() {
 # makes the fallback safe rather than merely lucky.
 #
 # NOTE: `manifest_install_paths_file_mode` in manifest-install-paths.sh is a
-# deliberate twin of this function, not drift. The installer sources that
-# module (and not this one) from its own tree, and the profile rewrite there
-# runs with only that module loaded. Change both together.
+# deliberate twin of this function, not drift. The profile rewrite in that
+# module runs where only that module is loaded (install-cli.sh sources it, and
+# uninstall-cli.sh may run without either). Change both together.
 # -----------------------------------------------------------------------------
 manifest_file_mode() {
     local path="$1" mode

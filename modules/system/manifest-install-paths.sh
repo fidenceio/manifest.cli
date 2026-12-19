@@ -1241,6 +1241,26 @@ manifest_install_paths_cleanup_profile_entries() {
         if ! manifest_install_paths_assert_destructive_target_safe "$profile_file" "profile-rewrite"; then
             continue
         fi
+        # Nothing of ours in it: leave it alone. Comparing the filtered copy
+        # instead reported a profile with no final newline as cleaned, because
+        # grep adds one. Exit 1 is "no match"; 2 or more is a read failure,
+        # which must not pass as one.
+        filter_status=0
+        grep -q -E "$profile_regex" "$profile_file" 2>/dev/null || filter_status=$?
+        if [ "$filter_status" -eq 1 ]; then
+            continue
+        elif [ "$filter_status" -gt 1 ]; then
+            echo "  ⚠️  Could not read $profile_file (grep exit $filter_status) — left unchanged"
+            continue
+        fi
+        # A profile that is a link (a dotfiles checkout, say) is not rewritten.
+        # The rename would replace the link with a regular file, leave the line
+        # in the file the link points to, and stat would read the link's own
+        # mode: 755 on macOS, 777 on Linux, so a world-writable profile.
+        if [ -L "$profile_file" ]; then
+            echo "  ⚠️  $profile_file is a link — left unchanged; remove Manifest's lines from the file it points to"
+            continue
+        fi
         if ! mode="$(manifest_install_paths_file_mode "$profile_file")"; then
             echo "  ⚠️  Could not read permissions of $profile_file — left unchanged"
             continue

@@ -267,6 +267,27 @@ EOF
     refute ls "$SANDBOX_HOME"/.zshrc.manifest-backup-* >/dev/null 2>&1
 }
 
+# The test above now stops at the "anything of ours?" read. This one lets that
+# read succeed and fails only the filtering pass, so the refusal after the
+# filter is what it exercises.
+@test "cleanup_profile_entries leaves the profile untouched when only the filtering pass fails (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    local before
+    before="$(sha256_of "$SANDBOX_HOME/.zshrc")"
+    grep() {
+        if [ "$1" = "-v" ]; then return 2; fi
+        command grep "$@"
+    }
+
+    run manifest_install_paths_cleanup_profile_entries 0 0
+    unset -f grep
+    [ "$(sha256_of "$SANDBOX_HOME/.zshrc")" = "$before" ]
+    grep -q 'Rewrite of .* failed (grep exit 2) — left unchanged' <<<"$output"
+    refute ls "$SANDBOX_HOME"/.zshrc.manifest-backup-* >/dev/null 2>&1
+}
+
 @test "cleanup_profile_entries removes the installer's PATH line and keeps the user's own (TRACKER §3(g))" {
     source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
     _setup_seeded_profile_home
@@ -297,6 +318,65 @@ EOF
     [ -n "$body" ]
     grep -q 'manifest_install_paths_cleanup_profile_entries' <<<"$body"
     refute grep -q 'grep -v' <<<"$body"
+}
+
+# Found by the review of the §3(g) fix. A profile that is a link was replaced
+# by a regular file carrying the link's own mode (755 on macOS, 777 on Linux),
+# and the line stayed in the file the link points to.
+@test "cleanup_profile_entries leaves a profile that is a link alone, and says so (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    mkdir -p "$SANDBOX_HOME/dotfiles"
+    mv "$SANDBOX_HOME/.zshrc" "$SANDBOX_HOME/dotfiles/zshrc"
+    chmod 644 "$SANDBOX_HOME/dotfiles/zshrc"
+    ln -s dotfiles/zshrc "$SANDBOX_HOME/.zshrc"
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    local before; before="$(cat "$SANDBOX_HOME/dotfiles/zshrc")"
+
+    run manifest_install_paths_cleanup_profile_entries 0 0
+    [ -L "$SANDBOX_HOME/.zshrc" ]
+    [ "$(cat "$SANDBOX_HOME/dotfiles/zshrc")" = "$before" ]
+    [ "$(manifest_install_paths_file_mode "$SANDBOX_HOME/dotfiles/zshrc")" = "644" ]
+    grep -q "is a link — left unchanged" <<<"$output"
+    [ -z "$(find "$SANDBOX_HOME" -maxdepth 1 -name '.zshrc.manifest-*' -print)" ]
+}
+
+@test "cleanup_profile_entries does not report a profile with nothing of Manifest's as cleaned (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    SANDBOX_HOME="$BATS_TEST_TMPDIR/sandbox-home"
+    mkdir -p "$SANDBOX_HOME"
+    HOME="$SANDBOX_HOME"
+    # No final newline: grep -v adds one, so the filtered copy differed.
+    printf 'alias ll=%s' "'ls -la'" > "$SANDBOX_HOME/.bashrc"
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.bashrc"; }
+    local before; before="$(od -c "$SANDBOX_HOME/.bashrc")"
+
+    run manifest_install_paths_cleanup_profile_entries 0 0
+    refute grep -q "Cleaned:" <<<"$output"
+    [ "$(od -c "$SANDBOX_HOME/.bashrc")" = "$before" ]
+    [ -z "$(find "$SANDBOX_HOME" -maxdepth 1 -name '.bashrc.manifest-*' -print)" ]
+}
+
+# uninstall-cli.sh runs without the module in a broken or partial checkout, and
+# there it builds the pattern itself. That copy kept the broad PATH alternative
+# after the module's was narrowed (found by the review of the §3(g) fix).
+@test "uninstall-cli.sh's fallback profile pattern is the module's, entry for entry (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    local snippet fallback module
+    snippet="$(sed -n '/^    _bin_ere=/,/^    unset _bin_ere/p' "$TEST_REPO_ROOT/uninstall-cli.sh")"
+    [ -n "$snippet" ]
+    fallback="$(HOME="$BATS_TEST_TMPDIR/home" bash -c "$snippet"$'\n''printf "%s\n" "$PROFILE_LINE_REGEX"')"
+    module="$(HOME="$BATS_TEST_TMPDIR/home" manifest_install_paths_profile_line_regex)"
+    [ -n "$module" ]
+    [ "$fallback" = "$module" ]
+
+    # And what that means for a profile: the installer's line goes, the
+    # user's own stays.
+    local installer_line="export PATH=\"$BATS_TEST_TMPDIR/home/.local/bin:\$PATH\""
+    grep -q -E "$fallback" <<<"$installer_line"
+    refute grep -q -E "$fallback" <<<'export PATH="$HOME/.local/bin:$PATH"'
+    # No other assignment of the pattern is left in the script's fallback arm.
+    [ "$(grep -c 'PROFILE_LINE_REGEX=' "$TEST_REPO_ROOT/uninstall-cli.sh")" -eq 2 ]
 }
 
 @test "cleanup_profile_entries refuses to operate outside BATS_TEST_TMPDIR (tripwire armed)" {
