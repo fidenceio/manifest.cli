@@ -107,3 +107,60 @@ _ship_local() {
     [ -n "$(git -C "$repo" status --porcelain -- notes.md)" ]
     [ "$(cat "$repo/notes.md")" = "operator work in progress" ]
 }
+
+# TRACKER §2(c), version.sync. A list written as a YAML sequence and exported
+# into the process was split on commas and its first line taken as the one
+# target, a name that matches no file: the ship bumped VERSION, skipped the
+# sync without a word, and committed a package.json a version behind. The
+# refusal is the ship's earliest halt, ahead of the scaffold check, the gate,
+# the auto-commit and the bump.
+_mk_dirty_repo_with_package() {
+    local repo; repo="$(_mk_dirty_repo)"
+    printf '{\n  "name": "demo",\n  "version": "1.2.3"\n}\n' > "$repo/package.json"
+    git -C "$repo" add package.json
+    git -C "$repo" commit -qm "package"
+    echo "$repo"
+}
+
+@test "an unreadable version.sync stops the ship before anything is written (§2(c))" {
+    local repo before
+    repo="$(_mk_dirty_repo_with_package)"
+    before="$(git -C "$repo" rev-parse HEAD)"
+
+    export MANIFEST_CLI_VERSION_SYNC=$'- package.json\n- app/package.json'
+    _ship_local "$repo"
+    unset MANIFEST_CLI_VERSION_SYNC
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"version.sync cannot be read"* ]]
+    [[ "$output" == *"multiple lines"* ]]
+    [[ "$output" == *"Nothing was written"* ]]
+    [ "$(cat "$repo/VERSION")" = "1.2.3" ]
+    grep -q '"version": "1.2.3"' "$repo/package.json"
+    [ "$(git -C "$repo" rev-parse HEAD)" = "$before" ]
+    [ -z "$(git -C "$repo" tag)" ]
+    # The operator's pending file is still pending, and the ship scaffolded
+    # nothing beside it: the halt is ahead of the required-files step.
+    [ "$(git -C "$repo" status --porcelain)" = "?? notes.md" ]
+
+    # The preview says the same, instead of listing a file named "- package.json".
+    export MANIFEST_CLI_VERSION_SYNC=$'- package.json\n- app/package.json'
+    cd "$repo"
+    run "$TEST_REPO_ROOT/scripts/manifest-cli.sh" ship repo patch --local
+    unset MANIFEST_CLI_VERSION_SYNC
+    [[ "$output" == *"version.sync cannot be read"* ]]
+    [[ "$output" == *"version.sync: NOT applied"* ]]
+    [[ "$output" != *"- package.json: sync version field"* ]]
+}
+
+@test "CONTROL: the comma form of version.sync ships, and the target moves with VERSION (§2(c))" {
+    local repo; repo="$(_mk_dirty_repo_with_package)"
+
+    export MANIFEST_CLI_VERSION_SYNC="package.json"
+    _ship_local "$repo"
+    unset MANIFEST_CLI_VERSION_SYNC
+
+    [ "$status" -eq 0 ] || { echo "$output" >&2; false; }
+    [ "$(cat "$repo/VERSION")" = "1.2.4" ]
+    grep -q '"version": "1.2.4"' "$repo/package.json"
+}

@@ -46,6 +46,69 @@ write_version() { echo "$1" > VERSION; }
     [ "${lines[1]}" = "app/package.json" ]
 }
 
+# --- TRACKER §2(c): a list that cannot be read is refused, not narrowed ---------
+#
+# A value exported into the process never passes the YAML loader. Written as a
+# YAML list it reached this splitter whole, and a bare comma split took its
+# first line: `- package.json`, a name that matches no file, so the target was
+# skipped without a word and the release went out with package.json a version
+# behind.
+
+@test "version-sync: splitter refuses a block list, naming the shape, and emits no target (§2(c))" {
+    export MANIFEST_CLI_VERSION_SYNC=$'- package.json\n- app/package.json'
+    local out rc=0
+    out="$(_manifest_version_sync_targets 2>/dev/null)" || rc=$?
+    [ "$rc" -ne 0 ]
+    [ -z "$out" ]
+    run _manifest_version_sync_targets
+    grep -q "version.sync" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+}
+
+@test "version-sync: splitter refuses a flow list and emits no target (§2(c))" {
+    export MANIFEST_CLI_VERSION_SYNC='[package.json, app/package.json]'
+    local out rc=0
+    out="$(_manifest_version_sync_targets 2>/dev/null)" || rc=$?
+    [ "$rc" -ne 0 ]
+    [ -z "$out" ]
+}
+
+@test "version-sync: a bump with an unreadable list writes nothing: VERSION and the target stay (§2(c))" {
+    write_version "1.2.3"
+    printf '{\n  "name": "demo",\n  "version": "1.2.3"\n}\n' > package.json
+    export MANIFEST_CLI_VERSION_SYNC=$'- package.json\n- app/package.json'
+
+    run bump_version patch
+    [ "$status" -ne 0 ]
+    grep -q "version.sync" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+    # The check is ahead of the VERSION write: before the fix VERSION became
+    # 1.2.4 and package.json stayed at 1.2.3, with a "not found — skipped" line
+    # for a file named "- package.json".
+    [ "$(cat VERSION)" = "1.2.3" ]
+    grep -q '"version": "1.2.3"' package.json
+}
+
+@test "version-sync: control: the comma form and the unset key are not reported as unusable" {
+    export MANIFEST_CLI_VERSION_SYNC="package.json, app/package.json"
+    run manifest_version_sync_report_unusable
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+    unset MANIFEST_CLI_VERSION_SYNC
+    run manifest_version_sync_report_unusable
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+
+    # And the comma form still bumps and syncs.
+    write_version "1.2.3"
+    printf '{\n  "name": "demo",\n  "version": "1.2.3"\n}\n' > package.json
+    export MANIFEST_CLI_VERSION_SYNC="package.json"
+    run bump_version patch
+    [ "$status" -eq 0 ]
+    [ "$(cat VERSION)" = "1.2.4" ]
+    grep -q '"version": "1.2.4"' package.json
+}
+
 # --- surgical apply via bump_version -----------------------------------------
 
 @test "version-sync: bump mirrors the version into package.json, surgically" {

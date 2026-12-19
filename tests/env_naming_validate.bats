@@ -95,6 +95,57 @@ teardown() {
     [ "$status" -eq 0 ]
 }
 
+# --- TRACKER §2(c): an allow-list that cannot be read is refused, not narrowed ---
+#
+# A value exported into the process never passes the YAML loader. Written as a
+# YAML list, a bare comma split kept its first line and nothing in it matched,
+# so the audit reported every allowed name as a violation and never said the
+# list itself was the problem.
+
+@test "audit: a block-list env.naming_allow is refused by name, not read as its first line (§2(c))" {
+    printf 'LEGACY_TOKEN=abc\nARES_POSTGRES_PASSWORD=x\n' > .env.example
+    git add .env.example && git commit -q -m "example"
+    export MANIFEST_CLI_ENV_NAMING_ALLOW=$'- LEGACY_TOKEN\n- ARES_'
+
+    run check_env_naming "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "env.naming_allow" <<<"$output"
+    grep -q "multiple lines" <<<"$output"
+    # The names are not judged against a list that could not be read.
+    refute grep -q "LEGACY_TOKEN (not" <<<"$output"
+}
+
+@test "audit: a flow-list env.naming_allow is refused by name (§2(c))" {
+    printf 'LEGACY_TOKEN=abc\n' > .env.example
+    git add .env.example && git commit -q -m "example"
+    export MANIFEST_CLI_ENV_NAMING_ALLOW='[LEGACY_TOKEN, ARES_]'
+
+    run check_env_naming "$PROJ"
+    [ "$status" -ne 0 ]
+    grep -q "env.naming_allow" <<<"$output"
+    refute grep -q "LEGACY_TOKEN (not" <<<"$output"
+}
+
+@test "audit: control: the comma form of env.naming_allow is read and the audit passes" {
+    printf 'LEGACY_TOKEN=abc\nARES_POSTGRES_PASSWORD=x\n' > .env.example
+    git add .env.example && git commit -q -m "example"
+    export MANIFEST_CLI_ENV_NAMING_ALLOW="LEGACY_TOKEN, ARES_"
+
+    run check_env_naming "$PROJ"
+    [ "$status" -eq 0 ]
+    refute grep -q "env.naming_allow" <<<"$output"
+}
+
+@test "audit: with the policy off, an unreadable env.naming_allow is not consulted (§2(c))" {
+    printf 'LEGACY_TOKEN=abc\n' > .env.example
+    git add .env.example && git commit -q -m "example"
+    export MANIFEST_CLI_ENV_PREFIX="off"
+    export MANIFEST_CLI_ENV_NAMING_ALLOW=$'- LEGACY_TOKEN\n- ARES_'
+
+    run check_env_naming "$PROJ"
+    [ "$status" -eq 0 ]
+}
+
 # --- repo audit surfaces (default policy = derived prefix, enforced) -------------
 
 @test "audit: with NO explicit config, the DERIVED prefix is enforced — bare name flagged" {

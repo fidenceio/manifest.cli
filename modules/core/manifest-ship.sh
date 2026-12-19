@@ -422,7 +422,12 @@ manifest_ship_preview_plan() {
     echo ""
     manifest_ship_preview_dirty_files "$repo_root"
     echo "  - VERSION: update $current_version -> $next_version"
-    if declare -F _manifest_version_sync_targets >/dev/null 2>&1; then
+    if declare -F manifest_version_sync_report_unusable >/dev/null 2>&1 \
+        && manifest_version_sync_report_unusable 2>&1; then
+        # The reason is on the line above; the apply refuses on it before
+        # writing anything (TRACKER §2(c)).
+        echo "  - version.sync: NOT applied — the list cannot be read, and the apply will refuse"
+    elif declare -F _manifest_version_sync_targets >/dev/null 2>&1; then
         local _sync_target
         while IFS= read -r _sync_target; do
             [ -n "$_sync_target" ] && echo "  - ${_sync_target}: sync version field -> $next_version (version.sync)"

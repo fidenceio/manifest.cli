@@ -135,6 +135,20 @@ check_env_naming() {
     policy_prefix="$(_manifest_env_effective_prefix "$project_root")"
     [[ -n "$policy_prefix" ]] || return 0
 
+    # An allow-list that cannot be read fails the audit by name (TRACKER
+    # §2(c)). A value exported into the process never passes the YAML loader;
+    # written as a YAML sequence, _manifest_env_name_allowed's comma split kept
+    # its first line, nothing in it matched, and every allowed name was
+    # reported as a violation with no word about the list itself.
+    local allow_reason=""
+    if [[ -n "${MANIFEST_CLI_ENV_NAMING_ALLOW:-}" ]] \
+        && declare -F manifest_comma_list_malformed_reason >/dev/null 2>&1 \
+        && allow_reason="$(manifest_comma_list_malformed_reason "$MANIFEST_CLI_ENV_NAMING_ALLOW")"; then
+        echo "      ❌ env.naming_allow cannot be read: ${allow_reason}."
+        echo "         Write it as one comma-separated line, e.g. env.naming_allow: \"LEGACY_TOKEN, ARES_\"."
+        return 1
+    fi
+
     local in_git=false
     if git -C "$project_root" rev-parse --git-dir >/dev/null 2>&1; then
         in_git=true

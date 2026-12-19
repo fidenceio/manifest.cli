@@ -2325,11 +2325,22 @@ manifest_ship_workflow() {
         fi
     fi
 
+    # A version.sync list that cannot be read stops the ship here, before the
+    # scaffold check, the gate, the auto-commit and the bump (TRACKER §2(c)).
+    # The sync itself runs after VERSION is written and its status is not
+    # checked, so refusing there released a repository whose package.json was a
+    # version behind. The reason is the splitter's own, printed by the call.
+    if declare -F manifest_version_sync_report_unusable >/dev/null 2>&1 \
+        && manifest_version_sync_report_unusable; then
+        log_error "Aborting ship: version.sync cannot be read. Nothing was written."
+        return 1
+    fi
+
     # Determine version increment type
     if [ -z "$increment_type" ]; then
         increment_type="patch"
     fi
-    
+
     # Open the per-run diagnostic log (§5.6). Best-effort: never aborts a ship.
     local _ship_log_path _ship_log_mode
     [ "$publish_release" = "true" ] && _ship_log_mode="publish" || _ship_log_mode="local"

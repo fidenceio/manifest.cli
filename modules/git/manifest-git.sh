@@ -199,6 +199,10 @@ bump_version() {
     if manifest_version_components_report_unusable; then
         return 1
     fi
+    # Ahead of the VERSION write below: the sync runs after it (TRACKER §2(c)).
+    if manifest_version_sync_report_unusable; then
+        return 1
+    fi
     if ! validate_increment_type "$increment_type"; then
         show_validation_error "Invalid increment type: $increment_type (must be patch, minor, major, or revision)"
         return 1
@@ -281,6 +285,19 @@ _manifest_version_sync_targets() {
     esac
     local raw="${MANIFEST_CLI_VERSION_SYNC:-}"
     [ -n "$raw" ] || return 0
+    # A list that cannot be read is refused, never narrowed (TRACKER §2(c)).
+    # A value exported into the process never passes the YAML loader; written
+    # as a YAML sequence, a bare comma split took its first line as the one
+    # target (`- package.json`), which matches no file, and the sync was
+    # skipped without a word. Emit nothing and say why; the ship asks
+    # manifest_version_sync_report_unusable before it writes anything.
+    local reason=""
+    if declare -F manifest_comma_list_malformed_reason >/dev/null 2>&1 \
+        && reason="$(manifest_comma_list_malformed_reason "$raw")"; then
+        echo "❌ version.sync cannot be read: ${reason}." >&2
+        echo "   Write it as one comma-separated line, e.g. version.sync: \"package.json, app/package.json\"." >&2
+        return 1
+    fi
     local item
     local -a _mvs_items
     IFS=',' read -r -a _mvs_items <<< "$raw"
@@ -289,6 +306,23 @@ _manifest_version_sync_targets() {
         item="${item%"${item##*[![:space:]]}"}"
         [ -n "$item" ] && printf '%s\n' "$item"
     done
+}
+
+# Say why version.sync cannot be used, when the reason is the list itself.
+# Returns 0, with the splitter's own diagnostic on stderr, when a configured
+# version.sync cannot be read; returns 1, silently, when the list is fine or
+# was never set. The twin of manifest_version_components_report_unusable.
+#
+# manifest_version_sync_apply runs after VERSION is written and its status is
+# not checked, so a refusal there would come one write too late. The ship
+# calls this as a pre-flight, before the gate, the auto-commit and the bump,
+# and bump_version calls it ahead of its own VERSION write (TRACKER §2(c)).
+manifest_version_sync_report_unusable() {
+    [ -n "${MANIFEST_CLI_VERSION_SYNC:-}" ] || return 1
+    if _manifest_version_sync_targets >/dev/null; then
+        return 1
+    fi
+    return 0
 }
 
 # Print the 1-based line number of the top-level (object depth 1) "version" key
