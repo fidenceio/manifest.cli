@@ -728,7 +728,7 @@ _manifest_gh_repo_create() {
 
     if git -C "$project_root" remote get-url origin >/dev/null 2>&1; then
         log_warning "origin already configured — skipping gh repo create."
-        echo "  Existing origin: $(git -C "$project_root" remote get-url origin)"
+        echo "  Existing origin: $(manifest_redact "$(git -C "$project_root" remote get-url origin)")"
         return 0
     fi
 
@@ -755,7 +755,7 @@ _manifest_gh_repo_create() {
         return 1
     fi
     echo "  ✓ Created GitHub repo: $target"
-    echo "  Origin: $url"
+    echo "  Origin: $(manifest_redact "$url")"
     return 0
 }
 

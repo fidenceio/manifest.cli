@@ -2362,7 +2362,7 @@ manifest_ship_workflow() {
     echo "🚀 Starting automated Manifest process..."
     echo ""
     [ -n "$_ship_log_path" ] && echo "   run log:           $_ship_log_path"
-    echo "   git repo:          $(git remote get-url origin 2>/dev/null || echo 'none')"
+    echo "   git repo:          $(manifest_redact "$(git remote get-url origin 2>/dev/null || echo 'none')")"
     echo "   git branch (remote): $(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo 'none')"
     echo "   git branch (local):  $(git branch --show-current 2>/dev/null || echo 'unknown')"
     echo "   working folder:    $MANIFEST_CLI_PROJECT_ROOT"
@@ -2939,7 +2939,7 @@ manifest_test_dry_run() {
     echo "🧪 Manifest Test/Dry-Run Mode"
     echo "============================="
     echo ""
-    echo "   git repo:          $(git remote get-url origin 2>/dev/null || echo 'none')"
+    echo "   git repo:          $(manifest_redact "$(git remote get-url origin 2>/dev/null || echo 'none')")"
     echo "   git branch (remote): $(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo 'none')"
     echo "   git branch (local):  $(git branch --show-current 2>/dev/null || echo 'unknown')"
     echo "   working folder:    $MANIFEST_CLI_PROJECT_ROOT"
@@ -2984,7 +2984,7 @@ manifest_test_dry_run() {
     if git rev-parse --git-dir >/dev/null 2>&1; then
         echo "   ✅ In Git repository"
         echo "   📍 Current branch: $(git branch --show-current)"
-        echo "   📡 Remote: $(git remote get-url origin 2>/dev/null || echo 'none')"
+        echo "   📡 Remote: $(manifest_redact "$(git remote get-url origin 2>/dev/null || echo 'none')")"
         
         # Check for uncommitted changes
         if [ -n "$(git status --porcelain)" ]; then

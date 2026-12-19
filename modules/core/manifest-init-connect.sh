@@ -205,7 +205,7 @@ Empty remotes need no pull; connection failures stop setup." \
             [[ -z "$r" ]] && continue
             local url
             url="$(git -C "$project_root" remote get-url "$r" 2>/dev/null || echo "?")"
-            printf "  %-12s %s\n" "$r" "$url"
+            printf "  %-12s %s\n" "$r" "$(manifest_redact "$url")"
         done <<< "$remotes"
         echo ""
         manifest_execution_footer "$replay_command -y"

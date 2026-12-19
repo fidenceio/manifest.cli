@@ -284,3 +284,89 @@ STUB
     grep -Fq "Pushed to homebrew-tap repo ($(plain_url))" <<<"$output"
     refute grep -Fq "REDACTED" <<<"$output"
 }
+
+# --- the ship banner and doctor (TRACKER §2, reproduced 2026-12-18) ----------
+#
+# The three sites above were the confirmed ones, not the class. Enumerating
+# every reader of a remote URL found the ship banner printing `git repo:` with
+# the origin verbatim on every apply, `manifest doctor` doing the same, and
+# four more raw prints behind them. These run the real entrypoint, because a
+# unit test of the redactor says nothing about a line that never calls it.
+
+_cred_origin_repo() {
+    local repo="$SCRATCH/$1" origin="$2"
+    mkdir -p "$repo"
+    git -C "$repo" init -q
+    git -C "$repo" symbolic-ref HEAD refs/heads/main
+    git -C "$repo" config user.email test@example.com
+    git -C "$repo" config user.name test
+    echo "1.2.3" > "$repo/VERSION"
+    git -C "$repo" add VERSION
+    git -C "$repo" commit -qm "init 1.2.3"
+    git -C "$repo" remote add origin "$origin"
+    echo "$repo"
+}
+
+_run_cli_offline() {
+    export MANIFEST_CLI_AUTO_CONFIRM=1 MANIFEST_CLI_GIT_DEFAULT_BRANCH=main MANIFEST_CLI_RELEASE_GATE=none
+    export MANIFEST_CLI_TIME_SERVER1="https://127.0.0.1:9/" MANIFEST_CLI_TIME_TIMEOUT=1 MANIFEST_CLI_TIME_RETRIES=1
+    cd "$1"; shift
+    run "$TEST_REPO_ROOT/scripts/manifest-cli.sh" "$@"
+    unset MANIFEST_CLI_AUTO_CONFIRM MANIFEST_CLI_GIT_DEFAULT_BRANCH MANIFEST_CLI_RELEASE_GATE
+    unset MANIFEST_CLI_TIME_SERVER1 MANIFEST_CLI_TIME_TIMEOUT MANIFEST_CLI_TIME_RETRIES
+}
+
+@test "ship: the run banner does not print a credentialed origin (§2)" {
+    local repo; repo="$(_cred_origin_repo ship-cred "$(cred_url)")"
+    # Control: the fixture carries the credential, so a leak is possible.
+    git -C "$repo" remote get-url origin | grep -Fq "$(cred_needle)"
+
+    _run_cli_offline "$repo" ship repo patch --local -y
+
+    grep -Fq "git repo:" <<<"$output"
+    refute grep -Fq "$(cred_needle)" <<<"$output"
+    grep -Fq "git repo:          $(cred_redacted)" <<<"$output"
+}
+
+@test "ship: a plain origin prints verbatim in the run banner (positive control)" {
+    local repo; repo="$(_cred_origin_repo ship-plain "$(plain_url)")"
+
+    _run_cli_offline "$repo" ship repo patch --local -y
+
+    grep -Fq "git repo:          $(plain_url)" <<<"$output"
+    refute grep -Fq "REDACTED" <<<"$output"
+}
+
+@test "doctor: the origin line does not print a credentialed origin (§2)" {
+    local repo; repo="$(_cred_origin_repo doctor-cred "$(cred_url)")"
+
+    _run_cli_offline "$repo" doctor
+
+    grep -Fq "Origin remote" <<<"$output"
+    refute grep -Fq "$(cred_needle)" <<<"$output"
+    grep -Fq "$(cred_redacted)" <<<"$output"
+}
+
+@test "doctor: a plain origin prints verbatim (positive control)" {
+    local repo; repo="$(_cred_origin_repo doctor-plain "$(plain_url)")"
+
+    _run_cli_offline "$repo" doctor
+
+    grep -Fq "$(plain_url)" <<<"$output"
+    refute grep -Fq "REDACTED" <<<"$output"
+}
+
+@test "no line prints a remote URL straight from git without the redactor (§2)" {
+    # The shape all three leaking banner lines had: an echo or printf whose
+    # text is a `remote get-url` substitution. A URL held in a variable and
+    # printed later is out of this test's sight; the two tests above run those.
+    local hits
+    hits="$(grep -rn -E '(echo|printf).*remote get-url' \
+        "$TEST_REPO_ROOT/modules" "$TEST_REPO_ROOT/scripts" \
+        "$TEST_REPO_ROOT/install-cli.sh" "$TEST_REPO_ROOT/uninstall-cli.sh" \
+        --include='*.sh' | grep -v 'manifest_redact' | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+    [ -z "$hits" ] || { printf 'raw remote URL print:\n%s\n' "$hits" >&2; false; }
+    # Control: the pattern finds the redacted lines, so an empty result above
+    # is not a search that looked at nothing.
+    [ "$(grep -rn -E '(echo|printf).*remote get-url' "$TEST_REPO_ROOT/modules" --include='*.sh' | grep -c 'manifest_redact')" -ge 4 ]
+}

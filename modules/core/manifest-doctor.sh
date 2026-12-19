@@ -179,7 +179,7 @@ manifest_doctor() {
         local origin
         origin="$(git -C "$proj" remote get-url origin 2>/dev/null || echo "")"
         if [[ -n "$origin" ]]; then
-            _doctor_ok "Origin remote" "$origin"
+            _doctor_ok "Origin remote" "$(manifest_redact "$origin")"
         else
             _doctor_warn "Origin remote" "not set — run 'manifest init repo --connect -y' to add"
         fi
