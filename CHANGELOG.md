@@ -1,5 +1,26 @@
 # Changelog
 
+## [70.1.2] - 2026-12-21
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(docs): a ship no longer discards a root CHANGELOG.md that carries the old generator marker (§3(c))
+- Fix(uninstall): the shell-profile cleanup keeps the profile's mode, its user's own PATH line, and refuses a failed rewrite (§3(g))
+- Fix(config): an unreadable version.sync or env.naming_allow is refused by name, before anything is written (§2(c))
+- Fix(security): a private-file list separated by spaces, semicolons or quotes is scanned, not passed over (§2)
+- Fix(security): the ship banner and doctor no longer print an origin URL's password (§2)
+- Chore(self-apply): this repo has the .env.example its own init check requires; LF pinning stays per-repo (§1(d), §1(f))
+- Docs(tracker): record §3(c), §3(g), §2 and §1 as fixed, and widen §18 to every read of the version file
+- Test: the redaction guard and the CRLF ship test run on BusyBox and under the suite's pipe rule
+- Fix(security): fleet plan and reconcile no longer write a member origin's password into committed fleet files (§2)
+- Fix(uninstall): a profile with nothing of Manifest's, or one that is a link, is left unchanged (§3(g))
+- Fix(ship): a VERSION saved with CRLF no longer carries a carriage return into the README, CHANGELOG or ship output (§1(f))
+- Docs: migration notes for the 2026-12-18 security fixes; retire §1 and move §2 to T2
+- Fix(cleanup): the temporary-file sweep leaves the archive alone (§3(f))
+
+
 ## [70.1.1] - 2026-12-18
 
 **Release Type:** Patch
@@ -126,18 +147,3 @@
 - Docs(tracker): record the §93d message fixes and the plan fleet decision, container legs r5 and r6, the env.prefix org-slug conflict under §106, and three round-3D leads under §11
 - Fix(fleet)!: add fleet records a path typed through a symlink relative to the physical fleet root, and refuses a path outside it
 - Docs: name fleet managers <fleet>._fleet and groups <fleet>.<group>._fleet, add the <fleet>._assets repository to the design, and record the second ship attempt and round 3F leads in the tracker
-
-
-## [66.1.0] - 2026-11-30
-
-**Release Type:** Minor
-
-### Changes
-
-- Fix(security): match OpenPGP private key blocks in the key-material scan (§134)
-- Feat(fleet): carry a fleet root's documentation with fleet.carry_docs, name what the root is not carrying, and hold the manager preview to its apply (§134, §87)
-- Fix(fleet): refuse a fleet-root commit that newly carries private key material (§134)
-- Fix(docs): at a fleet root, write no docs site by default, keep a hand-written INDEX.md, and say only what was written (§134, §3)
-- Docs: describe the fleet root's carried documentation, its not-carried report and the key scan (§134)
-- Fix(fleet): never rewrite a fleet root .gitignore whose documentation block has lost its closing marker (§134)
-- Docs(tracker): retire §134 and §87, mark §3(a) fixed, file §135, and correct §2(a)'s scan scope
