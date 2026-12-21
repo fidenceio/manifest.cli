@@ -102,7 +102,8 @@ write_external_docs_index() {
     generate_external_index_metadata_block "$version" > "$metadata_file"
     generate_external_index_current_release_block "$version" > "$current_release_file"
 
-    cat > "$index_file" << EOF
+    local rc=0
+    cat > "$index_file" << EOF || rc=$?
 # ${repo_name} Documentation
 
 ${MANIFEST_CLI_INDEX_METADATA_START}
@@ -116,6 +117,7 @@ ${MANIFEST_CLI_INDEX_CURRENT_RELEASE_END}
 EOF
 
     rm -f "$metadata_file" "$current_release_file"
+    return "$rc"
 }
 
 _manifest_docs_config_bool() {
@@ -579,7 +581,19 @@ generate_docs_index() {
         return 0
     fi
 
-    write_external_docs_index "$index_file" "$version"
+    # Only a missing index is created (TRACKER §3). Anything else at the path —
+    # a directory, a link with no target — is left as it is: `cat >` follows a
+    # dangling link and creates its target, which may be outside the project.
+    if [[ -e "$index_file" || -L "$index_file" ]]; then
+        local why="not a regular file"
+        [[ -L "$index_file" && ! -e "$index_file" ]] && why="a link to $(readlink "$index_file" 2>/dev/null), which does not exist"
+        log_warning "Not writing the documentation index: $index_file is $why; it is left as it is."
+        return 1
+    fi
+    if ! write_external_docs_index "$index_file" "$version"; then
+        log_warning "Could not write the documentation index: $index_file"
+        return 1
+    fi
     log_success "Documentation index generated: $index_file"
 }
 

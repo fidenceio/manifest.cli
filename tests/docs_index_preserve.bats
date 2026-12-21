@@ -139,3 +139,40 @@ EOF
     grep -Fq "$MANIFEST_CLI_INDEX_METADATA_START" "${SCRATCH}/docs/INDEX.md"
     grep -Fq "**Version:** 9.9.9" "${SCRATCH}/docs/INDEX.md"
 }
+
+# --- §3: a docs/INDEX.md that is not a regular file --------------------------
+# Only a missing index is created. Reproduced 2026-12-21 through
+# `manifest docs -y`: a docs/INDEX.md linking to a file that did not exist
+# created that file outside the repository, and a directory there failed the
+# write; both printed "Documentation index generated" and exited 0.
+
+@test "docs index: a link with no target is left alone, and nothing is created where it points" {
+    mkdir -p "${SCRATCH}/outside-root"
+    ln -s ../outside-root/target.md docs/INDEX.md
+    run generate_docs_index "1.2.3"
+    [ "$status" -ne 0 ]
+    [ ! -e "${SCRATCH}/outside-root/target.md" ]
+    [ -L docs/INDEX.md ]
+    [[ "$output" == *"left as it is"* ]]
+    [[ "$output" != *"Documentation index generated"* ]]
+}
+
+@test "docs index: a directory at docs/INDEX.md is refused and not reported as generated" {
+    mkdir docs/INDEX.md
+    run generate_docs_index "1.2.3"
+    [ "$status" -ne 0 ]
+    [ -d docs/INDEX.md ]
+    [[ "$output" == *"left as it is"* ]]
+    [[ "$output" != *"Documentation index generated"* ]]
+}
+
+@test "docs index: a write that fails is not reported as generated" {
+    # A missing index whose folder cannot be written: the write itself fails.
+    [ "$(id -u)" -ne 0 ] || skip "root writes to a read-only folder"
+    chmod 555 docs
+    run generate_docs_index "1.2.3"
+    chmod 755 docs
+    [ "$status" -ne 0 ]
+    [ ! -e docs/INDEX.md ]
+    [[ "$output" != *"Documentation index generated"* ]]
+}

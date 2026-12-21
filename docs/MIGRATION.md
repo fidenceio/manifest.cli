@@ -12,7 +12,19 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A release and `manifest cleanup` no longer delete files inside the archive — the newest change; its release is the first CHANGELOG entry that mentions `temporary-file sweep leaves the archive alone`
+## A `docs/INDEX.md` that is a link with no target is left alone — the newest change; its release is the first CHANGELOG entry that mentions `docs/INDEX.md that is a link with no target`
+
+- *What changed.* `manifest docs` and each `manifest ship` create `docs/INDEX.md` when
+  it is missing. When that path was a link to a file that did not exist, they created
+  the file the link named, wherever it was, outside the project included. When it was a
+  directory, the write failed and was still reported as generated. Both are now left as
+  they are, with a warning that names the path; only a missing index is created.
+- *Who is affected.* Anyone with a `docs/INDEX.md` that is a link or a folder, including
+  in a repository you cloned.
+- *What to do.* If a link there pointed outside the project, check the file it named
+  and remove it if Manifest created it.
+
+## A release and `manifest cleanup` no longer delete files inside the archive — its release is the first CHANGELOG entry that mentions `temporary-file sweep leaves the archive alone`
 
 - *What changed.* Each `manifest ship` and `manifest cleanup repo -y` deletes temporary
   files: `.DS_Store` and `Thumbs.db` anywhere in the project, and `*.tmp`, `*.temp`,
