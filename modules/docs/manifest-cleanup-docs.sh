@@ -241,6 +241,26 @@ _manifest_cleanup_worktree_roots() {
     return 0
 }
 
+# Physical paths of the archive, one per line, for both sweeps to keep out
+# (TRACKER §3(f)): the documentation archive, a docs/zArchive/ not yet moved to
+# the archive root (§142; a custom docs.archive_folder leaves it in place), and
+# the files.archive_dir root that holds every retired file. The archive is a
+# read-only memory that files enter by move only. $1 is the physical project
+# root. A location that resolves to the root itself is left out, because
+# keeping the whole work tree out would switch the sweep off without a word.
+_manifest_cleanup_archive_roots() {
+    local root="$1" path real
+    for path in \
+        "$(MANIFEST_CLI_PROJECT_ROOT="$root" get_zarchive_dir)" \
+        "$root/$(manifest_docs_archive_folder_legacy)" \
+        "$root/${MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR:-zArchive}"; do
+        real="$(_manifest_cleanup_realdir "$path" 2>/dev/null)" || continue
+        [[ "$real" == "$root" ]] && continue
+        printf '%s\n' "$real"
+    done
+    return 0
+}
+
 # Sweep temporary files. $1 = "apply" (default, deletes), "preview" (lists
 # only), "summary" (adds rows to the shared dry-run summary instead of
 # echoing), or "list0" (prints the paths it would delete, NUL-delimited and
@@ -306,9 +326,10 @@ cleanup_temp_files() {
     fi
 
     # Linked worktrees are excluded outright: their files belong to a different
-    # checkout whose index this sweep never consulted.
+    # checkout whose index this sweep never consulted. The archive is excluded
+    # too (§3(f)): nothing in it is a temporary file of this run's making.
     local -a wt_roots=()
-    mapfile -t wt_roots < <(_manifest_cleanup_worktree_roots "$root")
+    mapfile -t wt_roots < <(_manifest_cleanup_worktree_roots "$root"; _manifest_cleanup_archive_roots "$root")
 
     local swept=0 rel wt
     local -a kept=()
@@ -831,14 +852,11 @@ cleanup_empty_dirs() {
     mapfile -t keep_out < <(_manifest_cleanup_worktree_roots "$root")
 
     # The archive: nothing inside it is removed, and neither is the directory.
-    local zarchive_real=""
-    zarchive_real="$(_manifest_cleanup_realdir "$(MANIFEST_CLI_PROJECT_ROOT="$root" get_zarchive_dir)" 2>/dev/null)" || zarchive_real=""
-    [[ -n "$zarchive_real" ]] && keep_out+=("$zarchive_real")
-    # A docs/zArchive/ not yet moved to the archive root (§142) is still an
-    # archive until it is.
-    local legacy_real=""
-    legacy_real="$(_manifest_cleanup_realdir "$root/$(manifest_docs_archive_folder_legacy)" 2>/dev/null)" || legacy_real=""
-    [[ -n "$legacy_real" ]] && keep_out+=("$legacy_real")
+    # One list for both sweeps (§3(f)).
+    local archive_real
+    while IFS= read -r archive_real; do
+        [[ -n "$archive_real" ]] && keep_out+=("$archive_real")
+    done < <(_manifest_cleanup_archive_roots "$root")
 
     # Collected first, then walked in reverse. `find` lists a directory before
     # its children, so the reverse order reaches children first and a directory

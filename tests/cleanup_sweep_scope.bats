@@ -403,3 +403,76 @@ teardown() {
     [ "$status" -eq 0 ]
     [ ! -e docs/zArchive ]
 }
+
+# --- §3(f): the temporary-file sweep and the archive -------------------------
+# The archive is a read-only memory that files enter by move only. The empty-
+# directory sweep already kept it out; the file sweep did not. Reproduced
+# 2026-12-21 through `manifest cleanup repo -y`: with docs.archive_folder under
+# docs/, an untracked notes.bak in the archive was deleted, exit 0.
+
+@test "§3(f): nothing in a docs archive under docs/ is swept, and the docs tree still is" {
+    export MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="docs/archive"
+    mkdir -p docs/archive/v1
+    echo keep > docs/archive/notes.bak
+    echo keep > docs/archive/v1/draft.tmp
+    : > docs/archive/.DS_Store
+    echo throwaway > docs/ctl.bak
+    run cleanup_temp_files
+    [ "$status" -eq 0 ]
+    [ ! -f docs/ctl.bak ]              # positive control: the scoped sweep ran
+    [ -f docs/archive/notes.bak ]
+    [ -f docs/archive/v1/draft.tmp ]
+    [ -f docs/archive/.DS_Store ]
+}
+
+@test "§3(f): the preview and the list the directory sweep reads leave the archive out too" {
+    export MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="docs/archive"
+    mkdir -p docs/archive
+    echo keep > docs/archive/notes.bak
+    echo throwaway > docs/ctl.bak
+    run cleanup_temp_files preview
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"docs/ctl.bak"* ]]
+    [[ "$output" != *"archive/notes.bak"* ]]
+    run cleanup_temp_files list0
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"docs/ctl.bak"* ]]
+    [[ "$output" != *"archive/notes.bak"* ]]
+}
+
+@test "§3(f): a docs/zArchive/ left in place by a custom archive keeps its files" {
+    export MANIFEST_CLI_DOCS_ARCHIVE_FOLDER="docs/archive"
+    mkdir -p docs/zArchive
+    echo keep > docs/zArchive/notes.bak
+    : > docs/zArchive/.DS_Store
+    echo throwaway > docs/ctl.bak
+    run cleanup_temp_files
+    [ "$status" -eq 0 ]
+    [ ! -f docs/ctl.bak ]
+    [ -f docs/zArchive/notes.bak ]
+    [ -f docs/zArchive/.DS_Store ]
+}
+
+@test "§3(f): retired files under the archive root keep their .DS_Store" {
+    mkdir -p zArchive/scripts zArchive/docs
+    : > zArchive/scripts/.DS_Store
+    : > zArchive/docs/.DS_Store
+    : > .DS_Store
+    run cleanup_temp_files
+    [ "$status" -eq 0 ]
+    [ ! -f .DS_Store ]                 # positive control: the tree-wide sweep ran
+    [ -f zArchive/scripts/.DS_Store ]
+    [ -f zArchive/docs/.DS_Store ]
+}
+
+@test "§3(f): an archive root set to the project root does not switch the sweep off" {
+    # With the root at ".", the documentation archive is ./docs, so the docs
+    # tree is kept out as configured; the tree-wide half must still run.
+    export MANIFEST_CLI_DOCUMENTATION_ARCHIVE_DIR="."
+    : > .DS_Store
+    : > src/.DS_Store
+    run cleanup_temp_files
+    [ "$status" -eq 0 ]
+    [ ! -f .DS_Store ]
+    [ ! -f src/.DS_Store ]
+}

@@ -12,7 +12,22 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Fleet files no longer record a member's origin password — the newest change; its release is the first CHANGELOG entry that mentions `member origin's password`
+## A release and `manifest cleanup` no longer delete files inside the archive — the newest change; its release is the first CHANGELOG entry that mentions `temporary-file sweep leaves the archive alone`
+
+- *What changed.* Each `manifest ship` and `manifest cleanup repo -y` deletes temporary
+  files: `.DS_Store` and `Thumbs.db` anywhere in the project, and `*.tmp`, `*.temp`,
+  `*.bak`, `*.backup` and `*~` under the docs folder. That sweep also reached into the
+  archive. A `.DS_Store` there was always removed, and when `docs.archive_folder` named a
+  folder under `docs/`, or a `docs/zArchive/` was left in place beside it, an untracked
+  `.bak` or `.tmp` file you had archived was deleted too. The sweep now leaves the
+  documentation archive, a `docs/zArchive/` not yet moved, and the `files.archive_dir`
+  root (`zArchive/` by default) alone, as the empty-folder sweep already did.
+- *Who is affected.* Anyone who keeps `.bak`, `.tmp` or similar files in an archive under
+  `docs/`. A file git tracks was never deleted.
+- *What to do.* Nothing. A file the sweep deleted before this release is not recovered
+  by it; look for it in a backup.
+
+## Fleet files no longer record a member's origin password — its release is the first CHANGELOG entry that mentions `member origin's password`
 
 - *What changed.* `manifest plan fleet -y` wrote each member's origin URL into
   `manifest.fleet.plan.yaml`, and `manifest reconcile fleet -y` copied it into
