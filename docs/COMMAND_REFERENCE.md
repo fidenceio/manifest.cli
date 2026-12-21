@@ -576,7 +576,7 @@ manifest docs fleet --dry-run
 | ------- | ------------ |
 | `docs` | Generates the documentation for the current version |
 | `docs metadata` | Updates the repository metadata |
-| `docs cleanup` | Moves older documentation into the archive folder and removes temporary files. The plan names the files it would remove |
+| `docs cleanup` | Moves older documentation into the archive folder and removes temporary files, never from inside the archive. The plan names the files it would remove |
 | `docs fleet` | Generates fleet documentation |
 
 Each of these plans by default and writes with `-y`.
@@ -896,6 +896,9 @@ prompt.
   review.
 - Your build output: `node_modules/`, `target/`, `dist/`, `build/`, `vendor/`, `.venv/`.
   Those belong to your build system.
+- Anything inside the archive: the documentation archive, a `docs/zArchive/` not yet
+  moved, and the `files.archive_dir` root (`zArchive/` by default). Files enter the
+  archive by move only, and nothing removes them.
 - A Git worktree directory, or anything inside one. `prune` only drops the records of
   directories that are already gone. Freeing the space of a live worktree needs
   `git worktree remove --force`, which would destroy uncommitted work. So `cleanup`

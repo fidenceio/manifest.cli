@@ -88,8 +88,10 @@ feature is turned on:
     here. First, audit files that record a single point in time move into
     `zArchive/docs/`. Then temporary files are removed. That removal never touches `.git` and never touches a file that Git
     tracks. Under the docs tree it removes only `*.tmp`, `*.temp`, `*.bak`, `*.backup`
-    and `*~`. Across the whole tree it removes only `.DS_Store` and `Thumbs.db`. The
-    preview names the files it would remove.
+    and `*~`. Across the whole tree it removes only `.DS_Store` and `Thumbs.db`. It
+    never removes anything inside the archive: the documentation archive, a
+    `docs/zArchive/` not yet moved, or the `files.archive_dir` root. The preview names
+    the files it would remove.
 12. Commit the release files. This step is a `local-write` that stages **only the
     release's own write areas**, by name. It never runs `git add .`. The write areas
     are `VERSION` and the `version.sync` targets, `CHANGELOG.md`, the README, the docs
