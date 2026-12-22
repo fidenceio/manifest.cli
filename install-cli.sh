@@ -353,7 +353,7 @@ source_manifest_uninstall() {
     fi
 }
 
-# Strip MANIFEST_* exports and the installer's PATH line from shell profiles.
+# Strip MANIFEST_CLI_* exports and the installer's PATH line from shell profiles.
 # Called once before installing to remove residue from previous installs, and
 # again by the post-uninstall residue sweep.
 #
@@ -1637,7 +1637,7 @@ cleanup_homebrew_install() {
         fi
     fi
 
-    # Strip any residual MANIFEST_* exports and installer-style PATH adds from
+    # Strip any residual MANIFEST_CLI_* exports and installer-style PATH adds from
     # shell profiles via the centralized profile-line regex.
     cleanup_environment_variables
 

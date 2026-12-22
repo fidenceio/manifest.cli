@@ -12,7 +12,19 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Install and uninstall keep your own `source` lines — the newest change; its release is the first CHANGELOG entry that mentions `user's own source lines`
+## Install and uninstall clear `MANIFEST_CLI_` variables only — the newest change; its release is the first CHANGELOG entry that mentions `clears MANIFEST_CLI_ variables only`
+
+- *What changed.* Every Manifest variable starts with `MANIFEST_CLI_`. The installer,
+  `manifest reinstall` and `manifest uninstall` also removed exports of any other variable
+  whose name starts with `MANIFEST` and an underscore from your shell profile. Those are
+  yours and now stay. A `MANIFEST_CLI_` name that contains a digit is now removed too; it
+  used to be left behind.
+- *Who is affected.* Anyone who exports a variable of their own with that first word.
+- *What to do.* If such a line went missing, it is in the backup beside the profile,
+  named `<profile>.manifest-backup-<date>`. A leftover export from a release older than
+  the `MANIFEST_CLI_` names does nothing; delete it by hand if you want it gone.
+
+## Install and uninstall keep your own `source` lines — its release is the first CHANGELOG entry that mentions `user's own source lines`
 
 - *What changed.* The installer, `manifest reinstall` and `manifest uninstall` removed
   every line of your shell profile that sourced a path containing `manifest`, such as

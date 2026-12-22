@@ -15,8 +15,7 @@
 #   Gap B — the existing audit's grep `MANIFEST_[A-Z0-9_]+` requires at
 #           least one alphanumeric after the underscore, so literal
 #           `MANIFEST_*` (asterisk) strings slip past. We re-grep
-#           specifically for the literal-asterisk form and enforce an
-#           explicit per-file allowlist.
+#           specifically for the literal-asterisk form and allow none.
 #   Gap C — private shell globals starting with `_MANIFEST_*` (vs the
 #           preferred `_MANIFEST_CLI_*`). Today's catalog is allowlisted
 #           verbatim so any NEW underscored legacy-namespace global trips
@@ -61,11 +60,10 @@ _namespace_scan_offenders() {
     fi
 }
 
-# Gap B — broad `MANIFEST_*` literal-asterisk strings. Each match below
-# is enumerated explicitly with a one-line reason. New matches anywhere
-# else fail the test. Comment-line skipping does NOT apply here — the
-# whole point is to catch the legacy-cleanup pattern wherever it lives.
-@test "Gap B: literal MANIFEST_* strings limited to allowlisted legacy-cleanup sites" {
+# Gap B — broad `MANIFEST_*` literal-asterisk strings. None is allowed: the
+# uninstall sweep was the last code to use the bare prefix, and it clears
+# MANIFEST_CLI_ names only since 2026-12-22 (TRACKER §3(g)). Comment lines count.
+@test "Gap B: no literal MANIFEST_* string anywhere" {
     local search_paths=(
         "$TEST_REPO_ROOT/modules"
         "$TEST_REPO_ROOT/tests"
@@ -77,47 +75,18 @@ _namespace_scan_offenders() {
         "$TEST_REPO_ROOT/.github"
     )
 
-    # Allowlist of `MANIFEST_*` (literal asterisk) occurrences, keyed by
-    # "<relpath>\t<stable line substring>" rather than a line number — line
-    # numbers drift on every edit above the site and silently break this guard.
-    # Each entry is a true legacy-cleanup path (uninstall / pre-install scrub);
-    # if you find yourself adding one, you almost certainly want the MANIFEST_CLI
-    # namespace instead.
-    local -a allowlist=(
-        # install-cli.sh — comment on the cleanup_environment_variables helper
-        #   that strips legacy MANIFEST_* exports from shell profiles.
-        $'install-cli.sh\tStrip MANIFEST_* exports and the installer'
-        # install-cli.sh — comment in the post-uninstall residue sweep that
-        #   strips stale MANIFEST_* exports.
-        $'install-cli.sh\tStrip any residual MANIFEST_* exports'
-        # uninstall-cli.sh — usage-help text listing what the uninstaller removes
-        #   from shell profiles, including legacy MANIFEST_* exports.
-        $'uninstall-cli.sh\tShell-profile entries: MANIFEST_* exports'
-    )
-
-    local offenders="" file line content rel allowed entry entry_path entry_needle
+    local offenders="" file line content rel
     while IFS=: read -r file line content; do
         [ -n "$file" ] || continue
         rel="${file#"$TEST_REPO_ROOT/"}"
         # This audit file itself documents the literal pattern in prose;
         # excluding it keeps the test self-hosting.
         [ "$rel" = "tests/namespace_audit_extended.bats" ] && continue
-        allowed=0
-        for entry in "${allowlist[@]}"; do
-            entry_path="${entry%%$'\t'*}"
-            entry_needle="${entry#*$'\t'}"
-            if [ "$entry_path" = "$rel" ] && [[ "$content" == *"$entry_needle"* ]]; then
-                allowed=1
-                break
-            fi
-        done
-        if [ "$allowed" -eq 0 ]; then
-            offenders+="${rel}:${line}:${content}"$'\n'
-        fi
+        offenders+="${rel}:${line}:${content}"$'\n'
     done < <(grep -R -n -F 'MANIFEST_*' "${search_paths[@]}" 2>/dev/null || true)
 
     if [ -n "$offenders" ]; then
-        echo "Unallowlisted literal MANIFEST_* occurrences:" >&2
+        echo "Literal MANIFEST_* occurrences:" >&2
         printf '%s' "$offenders" >&2
         return 1
     fi

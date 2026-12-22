@@ -1162,16 +1162,15 @@ manifest_install_paths_assert_destructive_brew_safe() {
 }
 
 # Matches any shell-profile line that:
-#   - exports a Manifest-owned variable (current or legacy namespace)
+#   - exports a Manifest variable; every one is MANIFEST_CLI_*
 #   - prepends .manifest-cli or .local/bin to PATH (installer-style)
 #   - sources a file inside an install folder. It used to be any sourced path
 #     containing "manifest", which took a user's own `source ~/dotfiles/manifest-aliases.sh`
 #     out of the profile; no release ever wrote a source line (TRACKER §3(g))
 #
-# Legacy-cleanup exception: the export pattern intentionally matches the bare
-# Manifest prefix used before namespacing, so uninstall sweeps stale exports
-# from pre-namespace installs. All non-uninstall code must scope to the
-# MANIFEST_CLI namespace.
+# It used to match any name starting with the first word of that prefix, a sweep
+# for exports from before the namespace; no installer ever wrote one, and it took
+# a user's own variables (TRACKER §3(g)).
 #
 # The user-bin PATH line is matched exactly as configure_path in install-cli.sh
 # writes it: `export PATH="<that directory, expanded>:$PATH"`. It used to be any
@@ -1181,7 +1180,7 @@ manifest_install_paths_assert_destructive_brew_safe() {
 manifest_install_paths_profile_line_regex() {
     local bin_ere
     bin_ere="$(printf '%s' "$(manifest_install_paths_user_bin_dir)" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
-    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
+    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_CLI_[A-Z0-9_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
 }
 
 # Permission bits of a path, octal, from GNU or BSD stat; returns 1 when
@@ -1212,8 +1211,8 @@ manifest_install_paths_file_mode() {
 #   quiet=0|1     when 1, suppress the per-profile "Cleaned" line and the
 #                 "No entries found" summary (uninstall caller wants the
 #                 echoes; install caller prints its own banner)
-#   unset_env=0|1 when 1, additionally unset MANIFEST_-prefixed env vars in this
-#                 process (uninstall semantics; legacy-prefix sweep). When
+#   unset_env=0|1 when 1, additionally unset MANIFEST_CLI_ env vars in this
+#                 process (uninstall semantics). When
 #                 0, leave the process env alone (install semantics — the
 #                 installer relies on these vars during its own run).
 #
@@ -1316,11 +1315,7 @@ manifest_install_paths_cleanup_profile_entries() {
         fi
     fi
 
-    # Best-effort in-process unset (uninstall semantics; legacy-prefix sweep).
-    # Legacy-cleanup exception: matches both the current MANIFEST_CLI
-    # namespace and the bare Manifest prefix used before namespacing. New
-    # code must scope to MANIFEST_CLI; only uninstall paths broaden the
-    # pattern.
+    # Best-effort in-process unset (uninstall semantics).
     if [ "$unset_env" = "1" ]; then
         # Prefix expansion, not `env | grep | cut`. The old form had three
         # faults, all of the class recorded in TRACKER §12c: it shelled out to a
@@ -1332,7 +1327,7 @@ manifest_install_paths_cleanup_profile_entries() {
         #
         # The EXPORT filter is the load-bearing line, and dropping it is a
         # defect this function already shipped once in review. `env` lists only
-        # EXPORTED names; `${!MANIFEST_@}` lists every shell variable with the
+        # EXPORTED names; `${!MANIFEST_CLI_@}` lists every shell variable with the
         # prefix. Measured under a full runtime load: 6 exported names against
         # 156 total, of which 70 are `readonly` module constants
         # (`manifest-discovery.sh:20` and friends). `unset` on a readonly fails,
@@ -1350,7 +1345,7 @@ manifest_install_paths_cleanup_profile_entries() {
         # both guards green for the same reason. Both stay so the documented
         # best-effort contract still holds if the export filter is ever relaxed.
         local var decl
-        for var in "${!MANIFEST_@}"; do
+        for var in "${!MANIFEST_CLI_@}"; do
             decl="$(declare -p "$var" 2>/dev/null || true)"
             decl="${decl#declare }"
             decl="${decl%% *}"

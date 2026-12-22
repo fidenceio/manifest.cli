@@ -88,9 +88,9 @@ _files_with() {
 }
 
 @test "profile-line regex is centralized" {
-    # The full canonical regex with the MANIFEST_ prefix marker.
+    # The full canonical regex with the MANIFEST_CLI_ prefix marker.
     local matches
-    matches="$(_files_with 'export\[\[:space:\]\]\+MANIFEST_\[A-Z_\]')"
+    matches="$(_files_with 'export\[\[:space:\]\]\+MANIFEST_CLI_\[A-Z0-9_\]')"
     echo "Matches:" >&2
     echo "$matches" >&2
     [ -n "$matches" ]
@@ -490,4 +490,20 @@ LINES
     run -0 manifest_install_paths_cleanup_profile_entries 0 0
     grep -q "Cleaned:" <<<"$output"
     cmp "$SANDBOX_HOME/own" "$SANDBOX_HOME/.zshrc"
+}
+
+# Every Manifest variable is MANIFEST_CLI_*. A name with only the first word of
+# that prefix is the user's own, in the profile and in the process.
+@test "cleanup_profile_entries clears MANIFEST_CLI_ variables only, digits included (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    local own="MANIFEST""_PATH"
+    printf '%s\n' "export $own=/k8s" 'export MANIFEST_CLI_X2=1' > "$SANDBOX_HOME/.zshrc"
+    export "$own=/k8s" MANIFEST_CLI_X2=1
+
+    manifest_install_paths_cleanup_profile_entries 1 1
+    [ "$(cat "$SANDBOX_HOME/.zshrc")" = "export $own=/k8s" ]
+    [ "${!own:-}" = "/k8s" ]
+    [ -z "${MANIFEST_CLI_X2:-}" ]     # control: the sweep ran
 }

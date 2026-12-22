@@ -155,9 +155,7 @@ EOF
     local offenders="" file line text var
 
     while IFS=: read -r file line text; do
-        # Skip pure comment lines — documentation legitimately references the
-        # legacy unprefixed Manifest namespace (e.g. uninstall's sweep over
-        # pre-namespace exports) and shouldn't be flagged as a code offender.
+        # Skip pure comment lines: prose may name the bare prefix to explain it.
         [[ "$text" =~ ^[[:space:]]*# ]] && continue
         while [[ "$text" =~ (^|[^A-Za-z0-9_])(MANIFEST_[A-Z0-9_]*) ]]; do
             var="${BASH_REMATCH[2]}"
