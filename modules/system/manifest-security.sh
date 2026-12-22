@@ -629,7 +629,7 @@ what a reviewer should look at, never as a finding.
 
 1. **Input Validation & Sanitization** - Excellent
 2. **Command Injection Protection** - Excellent  
-3. **File Operation Security** - Excellent
+3. **File Operation Security** - not checked
 4. **Network Security** - Excellent
 5. **Privilege Escalation Prevention** - Excellent
 6. **Data Handling** - Excellent
@@ -660,15 +660,9 @@ what a reviewer should look at, never as a finding.
 - **Input Validation:** Commands validated before execution
 - **\`eval\` Usage:** NOT CHECKED by this run. (This line previously asserted "No dangerous \`eval\` statements found"; four \`eval\` sites exist in \`modules/\` and two more in \`install-cli.sh\`, and no check here inspects them.)
 
-### 3. **File Operation Security** ✅ **EXCELLENT**
+### 3. **File Operation Security**
 
-**Status:** ✅ **SECURE**
-
-**Implemented Protections:**
-- **Path Validation:** \`validate_file_path()\` prevents directory traversal
-- **Safe File Operations:** \`safe_read_file()\` and \`safe_write_file()\` with validation
-- **Project Root Restriction:** Files restricted to project directory
-- **Null Byte Protection:** Prevents null byte injection
+**Status:** NOT CHECKED by this run. (This section previously rated file operations secure on the strength of four protections that no file operation used.)
 
 ### 4. **Network Security** ✅ **EXCELLENT**
 
@@ -729,7 +723,7 @@ $(if [ $warnings -gt 0 ]; then echo "### **Warnings:** $warnings"; echo ""; echo
 - **Input Validation Tests:** ✅ PASS  
 - **Command Injection Tests:** ✅ PASS
 - **Network Security Tests:** ✅ PASS
-- **File Operation Tests:** ✅ PASS
+- **File Operation Tests:** not run
 
 ---
 
@@ -739,7 +733,7 @@ $(if [ $warnings -gt 0 ]; then echo "### **Warnings:** $warnings"; echo ""; echo
 |----------|-------|--------|
 | Input Validation | 100/100 | ✅ Excellent |
 | Command Injection | 100/100 | ✅ Excellent |
-| File Operations | 100/100 | ✅ Excellent |
+| File Operations | - | not checked |
 | Network Security | 95/100 | ✅ Excellent |
 | Privilege Escalation | 100/100 | ✅ Excellent |
 | Data Handling | 100/100 | ✅ Excellent |

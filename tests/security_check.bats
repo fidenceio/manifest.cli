@@ -123,3 +123,17 @@ SCRIPT
     [[ "$output" == *"Manifest CLI security audit passed"* ]]
     [[ "$output" != *"leaked MANIFEST_CLI_BASH_REEXEC"* ]]
 }
+
+@test "§3: every function the security report template names is defined in modules/" {
+    # The report credited safe_write_file() and validate_file_path(), which
+    # nothing called; deleting them must not leave the report naming them.
+    local name seen=0 missing=0
+    while IFS= read -r name; do
+        seen=$((seen + 1))
+        grep -rqE "^(function )?${name}\(\)" "$TEST_REPO_ROOT/modules" \
+            || { echo "named in the report, defined nowhere: $name" >&2; missing=$((missing + 1)); }
+    done < <(grep -oE '\\`[a-z_]+\(\)\\`' "$TEST_REPO_ROOT/modules/system/manifest-security.sh" \
+             | tr -d '\\`()' | sort -u)
+    [ "$seen" -gt 3 ]     # control: the scan read the template
+    [ "$missing" -eq 0 ]
+}
