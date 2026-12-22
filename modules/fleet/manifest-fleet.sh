@@ -977,6 +977,41 @@ EOF
     _fleet_render_carried_docs_block "$root"
 }
 
+# Rename the staged sibling TMP over DEST, a file at the fleet root, keeping
+# the mode DEST already has. On any failure DEST is untouched and TMP is gone.
+#
+# Not manifest_replace_file_atomically, on purpose: that helper writes THROUGH
+# a symlink, and git does not read a linked .gitignore, so an allowlist written
+# through one hides nothing (measured: `git add .` offered secrets.env). Here a
+# link is replaced by a real file, which takes a new file's mode and not the
+# link's own.
+_fleet_land_staged_file() {
+    local tmp="$1" dest="$2" mode
+    if [[ -f "$dest" && ! -L "$dest" ]]; then
+        if ! mode="$(manifest_file_mode "$dest")" || ! chmod "$mode" "$tmp" 2>/dev/null; then
+            rm -f "$tmp" 2>/dev/null
+            return 1
+        fi
+    elif [[ -d "$dest" ]]; then
+        # `mv -f file dir` would move INTO the directory and report success.
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    fi
+    mv -f "$tmp" "$dest" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+# Merge a scan into the roster at $2 and land it. Takes merge_update_tsv's
+# arguments; its stderr (NEW:<n>, MIGRATED:<n>, or the reason for a refusal)
+# is passed through. A merge that fails part way never reaches the roster.
+_fleet_merge_tsv_in_place() {
+    local start_file="$2" tmp="${2}.tmp.$$"
+    if ! merge_update_tsv "$@" > "$tmp"; then
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    fi
+    _fleet_land_staged_file "$tmp" "$start_file"
+}
+
 #   $1        destination .gitignore path
 #   $2..$n    extra names to preserve (see the renderer)
 _fleet_write_allowlist_gitignore() {
@@ -992,8 +1027,7 @@ _fleet_write_allowlist_gitignore() {
         rm -f "$tmp" 2>/dev/null
         return 1
     fi
-    mv -f "$tmp" "$dest" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
-    return 0
+    _fleet_land_staged_file "$tmp" "$dest"
 }
 
 # The coordination names that are FIXED for every fleet, i.e. every entry of
@@ -1247,7 +1281,7 @@ create_fleet_gitignore() {
             local new_block tmp="${gitignore_file}.tmp.$$"
             new_block="$(_fleet_render_carried_docs_block "$fleet_root")"
             if ! _fleet_gitignore_with_block "$new_block" < "$gitignore_file" > "$tmp" 2>/dev/null \
-               || ! mv -f "$tmp" "$gitignore_file" 2>/dev/null; then
+               || ! _fleet_land_staged_file "$tmp" "$gitignore_file"; then
                 rm -f "$tmp" 2>/dev/null
                 return 1
             fi
@@ -1675,9 +1709,14 @@ EOF
             fi
             all_dirs=$(discover_all_directories "$target_dir" "$_refresh_depth")
             if [[ -n "$all_dirs" ]]; then
-                merge_update_tsv "$all_dirs" "$start_file" "$target_dir" "$_refresh_depth" > "${start_file}.tmp" 2>/dev/null
-                mv "${start_file}.tmp" "$start_file"
-                echo "✓ Updated: $start_file"
+                local _merge_stderr
+                if _merge_stderr="$(_fleet_merge_tsv_in_place "$all_dirs" "$start_file" "$target_dir" "$_refresh_depth" 2>&1)"; then
+                    echo "✓ Updated: $start_file"
+                else
+                    [[ -n "$_merge_stderr" ]] && printf '%s\n' "$_merge_stderr" >&2
+                    log_error "manifest.fleet.tsv was not updated; the existing file is unchanged"
+                    _fleet_init_status=1
+                fi
             fi
         fi
 
@@ -2434,8 +2473,11 @@ EOF
         if [[ "$dry_run" == "true" ]]; then
             tsv_stderr=$(merge_update_tsv "$refresh_inventory" "$start_file" "$root_dir" "$depth" append 2>&1 >/dev/null)
         else
-            tsv_stderr=$(merge_update_tsv "$refresh_inventory" "$start_file" "$root_dir" "$depth" append 2>&1 > "${start_file}.tmp")
-            mv "${start_file}.tmp" "$start_file"
+            if ! tsv_stderr=$(_fleet_merge_tsv_in_place "$refresh_inventory" "$start_file" "$root_dir" "$depth" append 2>&1); then
+                [[ -n "$tsv_stderr" ]] && printf '%s\n' "$tsv_stderr" >&2
+                log_error "manifest.fleet.tsv was not updated; the existing file is unchanged"
+                return 1
+            fi
         fi
         [[ "$tsv_stderr" =~ NEW:([0-9]+) ]] && tsv_new_count="${BASH_REMATCH[1]}"
 
@@ -3843,8 +3885,8 @@ _fleet_root_write_version_file() {
         rm -f "$tmp" 2>/dev/null
         log_error "Fleet root: could not write $version_name"; return 1
     fi
-    mv -f "$tmp" "$version_file" 2>/dev/null || {
-        rm -f "$tmp" 2>/dev/null; log_error "Fleet root: rename of $version_name failed"; return 1; }
+    _fleet_land_staged_file "$tmp" "$version_file" || {
+        log_error "Fleet root: rename of $version_name failed"; return 1; }
     return 0
 }
 

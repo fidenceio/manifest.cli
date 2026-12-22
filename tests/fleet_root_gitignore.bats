@@ -630,3 +630,83 @@ ALL_ARMS="create empty-overwrite stale-out-of-step stale-missing-version preserv
     [ "$output" = ".gitignore:empty-overwrite" ]
     grep -qxF '/*' "$SCRATCH/.gitignore"
 }
+
+# --- §3: a rewrite keeps the file's own mode ----------------------------------
+
+@test "§3: regenerating a stale allowlist, and updating its block, keep the file's mode" {
+    local arm
+    for arm in stale preserved-block; do
+        case "$arm" in
+            stale) arm_fixture stale-out-of-step ;;
+            preserved-block)
+                # Local edits, then the carried-documentation key switched on.
+                arm_fixture preserved-stale-present
+                mkdir -p "$SCRATCH/docs"; echo doc > "$SCRATCH/docs/A.md"
+                printf "fleet:\n  name: f\n  carry_docs: true\n" \
+                    > "$SCRATCH/manifest.fleet.config.yaml" ;;
+        esac
+        [ "$(_fleet_gitignore_decision "$SCRATCH")" = "$arm" ]
+        cp "$SCRATCH/.gitignore" "$SCRATCH-before"
+        chmod 600 "$SCRATCH/.gitignore"         # not the umask default
+        run create_fleet_gitignore "$SCRATCH"
+        [ "$status" -eq 0 ]
+        refute cmp -s "$SCRATCH-before" "$SCRATCH/.gitignore"   # control: rewritten
+        rm -f "$SCRATCH-before"
+        [ "$(manifest_file_mode "$SCRATCH/.gitignore")" = "600" ] || {
+            echo "arm $arm changed the mode" >&2; return 1; }
+    done
+}
+
+@test "§3: a linked .gitignore is replaced by a real file, because git does not read a linked one" {
+    git init -q "$SCRATCH"
+    printf '\n' > "$SCRATCH-shared"; chmod 600 "$SCRATCH-shared"
+    ln -s "$SCRATCH-shared" "$SCRATCH/.gitignore"
+    echo s > "$SCRATCH/secrets.env"
+    run create_fleet_gitignore "$SCRATCH"
+    [ "$status" -eq 0 ]
+    [ ! -L "$SCRATCH/.gitignore" ]
+    git -C "$SCRATCH" check-ignore -q secrets.env
+    [ "$(cat "$SCRATCH-shared")" = "" ]
+    # A new file's mode, not the link's own (755 on macOS, 777 on Linux).
+    [ "$(manifest_file_mode "$SCRATCH/.gitignore")" = "$(printf '%o' "$(( 0666 & ~0$(umask) ))")" ]
+    rm -f "$SCRATCH-shared"
+}
+
+@test "§3: writing the fleet version file keeps its mode, and a directory there is refused" {
+    echo "2026.1.1" > "$SCRATCH/FLEET_VERSION"; chmod 600 "$SCRATCH/FLEET_VERSION"
+    run _fleet_root_write_version_file "$SCRATCH" FLEET_VERSION "2026.1.2"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$SCRATCH/FLEET_VERSION")" = "2026.1.2" ]
+    [ "$(manifest_file_mode "$SCRATCH/FLEET_VERSION")" = "600" ]
+
+    mkdir "$SCRATCH/VERDIR"
+    run _fleet_root_write_version_file "$SCRATCH" VERDIR "2026.1.2"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$SCRATCH/VERDIR")" ]
+}
+
+@test "§3: init fleet's roster refresh keeps the mode, and a failed merge keeps the roster and exits 1" {
+    mkdir -p "$SCRATCH/apps/web"
+    run_manifest -y
+    [ "$status" -eq 0 ]
+    grep -v 'DEFAULT-SELECT-HASH' "$SCRATCH/manifest.fleet.tsv" > "$SCRATCH/t"
+    # A credential in the root row's branch is what the row writer refuses.
+    { cat "$SCRATCH/t"; printf 'true\troot\t.\ttrue\thttps://%s:%s@example.com/x\n' "bot" "tok1234567890"; } \
+        > "$SCRATCH/manifest.fleet.tsv"
+    rm "$SCRATCH/t"
+    chmod 600 "$SCRATCH/manifest.fleet.tsv"
+    cp "$SCRATCH/manifest.fleet.tsv" "$SCRATCH-before"
+    run_manifest -y
+    cmp "$SCRATCH-before" "$SCRATCH/manifest.fleet.tsv"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"manifest.fleet.tsv was not updated"* ]]
+
+    # Without the refused row the same refresh lands, at the file's own mode.
+    rm -rf "$SCRATCH/manifest.fleet.config.yaml"
+    grep -v 'tok1234567890' "$SCRATCH-before" > "$SCRATCH/manifest.fleet.tsv"
+    rm -f "$SCRATCH-before"
+    run_manifest -y
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"✓ Updated: "*"manifest.fleet.tsv"* ]]
+    [ "$(manifest_file_mode "$SCRATCH/manifest.fleet.tsv")" = "600" ]
+}

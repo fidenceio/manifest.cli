@@ -230,3 +230,39 @@ disc_row() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"deepsvc"* ]]
 }
+
+# =============================================================================
+# (3) LANDING — the merged roster replaces the old one without side effects (§3)
+# =============================================================================
+
+@test "landing: an update keeps the roster's own mode and leaves a file named .tmp alone" {
+    mkrepo "$WS/apps/alpha"; mkrepo "$WS/db/beta"; mkrepo "$WS/group/newsvc"
+    write_curated_tsv
+    printf "fleet:\n  name: demo\n" > "$WS/manifest.fleet.config.yaml"
+    chmod 600 "$WS/manifest.fleet.tsv"          # not the umask default
+    echo "mine" > "$WS/manifest.fleet.tsv.tmp"  # the name the landing used to take
+    export MANIFEST_CLI_FLEET_ROOT="$WS"
+
+    run fleet_update -y
+    [ "$status" -eq 0 ]
+    grep -q "newsvc" "$WS/manifest.fleet.tsv"   # control: the roster was written
+    [ "$(manifest_file_mode "$WS/manifest.fleet.tsv")" = "600" ]
+    [ "$(cat "$WS/manifest.fleet.tsv.tmp")" = "mine" ]
+}
+
+@test "landing: a merge that fails part way leaves the roster byte-identical and fails the update" {
+    mkrepo "$WS/apps/alpha"; mkrepo "$WS/group/newsvc"
+    write_curated_tsv
+    printf "fleet:\n  name: demo\n" > "$WS/manifest.fleet.config.yaml"
+    cp "$WS/manifest.fleet.tsv" "$SCRATCH/before.tsv"
+    export MANIFEST_CLI_FLEET_ROOT="$WS"
+    # The real failure is _manifest_fleet_tsv_write_row refusing a credential;
+    # git allows no such branch name, so the refusal is made here.
+    _manifest_fleet_tsv_write_row() { return 1; }
+
+    run fleet_update -y
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"manifest.fleet.tsv was not updated"* ]]
+    cmp "$SCRATCH/before.tsv" "$WS/manifest.fleet.tsv"
+    [ -z "$(find "$WS" -maxdepth 1 -name 'manifest.fleet.tsv.*')" ]
+}

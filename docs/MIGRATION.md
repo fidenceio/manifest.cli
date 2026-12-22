@@ -12,7 +12,22 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A `docs/INDEX.md` that is a link with no target is left alone — the newest change; its release is the first CHANGELOG entry that mentions `docs/INDEX.md that is a link with no target`
+## Fleet files keep their permissions, and a failed roster update changes nothing — the newest change; its release is the first CHANGELOG entry that mentions `fleet file Manifest rewrites keeps its permissions`
+
+- *What changed.* Manifest gave the fleet root's `.gitignore`, its version file and
+  `manifest.fleet.tsv` your default permissions each time it rewrote them, so a file you
+  had made private became readable by others. Each now keeps the permissions it has.
+  `manifest update fleet -y` and `manifest init fleet -y` also replaced
+  `manifest.fleet.tsv` with a cut-short copy when building the new list failed, and
+  reported success. The file is now left as it was, and the command says so and exits 1.
+  The new list is no longer staged in `manifest.fleet.tsv.tmp`, which replaced a file of
+  yours with that name.
+- *Who is affected.* Anyone with a fleet root whose files have permissions other than
+  the default, and any script that relied on exit 0 from those two commands.
+- *What to do.* If you had restricted one of these files, check its permissions and set
+  them again once.
+
+## A `docs/INDEX.md` that is a link with no target is left alone — its release is the first CHANGELOG entry that mentions `docs/INDEX.md that is a link with no target`
 
 - *What changed.* `manifest docs` and each `manifest ship` create `docs/INDEX.md` when
   it is missing. When that path was a link to a file that did not exist, they created
