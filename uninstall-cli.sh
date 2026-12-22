@@ -180,7 +180,7 @@ else
     # took a user's own `export PATH="$HOME/.local/bin:$PATH"` out of the
     # profile (TRACKER §3(g)).
     _bin_ere="$(printf '%s' "$HOME/.local/bin" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
-    PROFILE_LINE_REGEX="^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${_bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*manifest)"
+    PROFILE_LINE_REGEX="^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${_bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
     unset _bin_ere
     BREW_FORMULA="fidenceio/tap/manifest"
     BREW_TAP="fidenceio/tap"

@@ -1164,7 +1164,9 @@ manifest_install_paths_assert_destructive_brew_safe() {
 # Matches any shell-profile line that:
 #   - exports a Manifest-owned variable (current or legacy namespace)
 #   - prepends .manifest-cli or .local/bin to PATH (installer-style)
-#   - sources a manifest-related rc file
+#   - sources a file inside an install folder. It used to be any sourced path
+#     containing "manifest", which took a user's own `source ~/dotfiles/manifest-aliases.sh`
+#     out of the profile; no release ever wrote a source line (TRACKER §3(g))
 #
 # Legacy-cleanup exception: the export pattern intentionally matches the bare
 # Manifest prefix used before namespacing, so uninstall sweeps stale exports
@@ -1179,7 +1181,7 @@ manifest_install_paths_assert_destructive_brew_safe() {
 manifest_install_paths_profile_line_regex() {
     local bin_ere
     bin_ere="$(printf '%s' "$(manifest_install_paths_user_bin_dir)" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
-    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*manifest)"
+    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_[A-Z_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
 }
 
 # Permission bits of a path, octal, from GNU or BSD stat; returns 1 when

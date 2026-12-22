@@ -12,7 +12,19 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Fleet files keep their permissions, and a failed roster update changes nothing — the newest change; its release is the first CHANGELOG entry that mentions `fleet file Manifest rewrites keeps its permissions`
+## Install and uninstall keep your own `source` lines — the newest change; its release is the first CHANGELOG entry that mentions `user's own source lines`
+
+- *What changed.* The installer, `manifest reinstall` and `manifest uninstall` removed
+  every line of your shell profile that sourced a path containing `manifest`, such as
+  `source ~/dotfiles/manifest-aliases.sh`. They now remove a `source` line only when it
+  names a file inside a Manifest install folder: `~/.manifest-cli`,
+  `/usr/local/share/manifest-cli` or `/opt/manifest-cli`.
+- *Who is affected.* Anyone whose profile sources a file of their own with `manifest` in
+  its path, Kubernetes manifests included.
+- *What to do.* If such a line went missing, it is in the backup beside the profile,
+  named `<profile>.manifest-backup-<date>`.
+
+## Fleet files keep their permissions, and a failed roster update changes nothing — its release is the first CHANGELOG entry that mentions `fleet file Manifest rewrites keeps its permissions`
 
 - *What changed.* Manifest gave the fleet root's `.gitignore`, its version file and
   `manifest.fleet.tsv` your default permissions each time it rewrote them, so a file you

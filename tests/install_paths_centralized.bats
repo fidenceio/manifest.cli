@@ -469,3 +469,25 @@ EOF
     [ -z "${MANIFEST_CLI_TEST_SENTINEL:-}" ]
     [ "${MANIFEST_CLI_TEST_SHELL_LOCAL:-}" = "keep-me" ]
 }
+
+@test "cleanup_profile_entries keeps the user's own source lines, and removes one into an install folder (TRACKER §3(g))" {
+    source "$TEST_REPO_ROOT/modules/system/manifest-install-paths.sh"
+    _setup_seeded_profile_home
+    manifest_install_paths_shell_profiles() { echo "$SANDBOX_HOME/.zshrc"; }
+    cat > "$SANDBOX_HOME/own" <<'LINES'
+source ~/dotfiles/manifest-aliases.sh
+. "$HOME/work/k8s-manifests/env.sh"
+source ~/src/manifest-cli/completions/manifest.bash
+source ~/.aliases # see the manifest
+LINES
+    {
+        cat "$SANDBOX_HOME/own"
+        printf '%s\n' 'source ~/.manifest-cli/completions/manifest.bash' \
+            '. "/usr/local/share/manifest-cli/completions/manifest.bash"' \
+            'source /opt/manifest-cli/completions/manifest.bash'
+    } > "$SANDBOX_HOME/.zshrc"
+
+    run -0 manifest_install_paths_cleanup_profile_entries 0 0
+    grep -q "Cleaned:" <<<"$output"
+    cmp "$SANDBOX_HOME/own" "$SANDBOX_HOME/.zshrc"
+}
