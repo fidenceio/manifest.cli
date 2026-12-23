@@ -479,11 +479,17 @@ source ~/dotfiles/manifest-aliases.sh
 . "$HOME/work/k8s-manifests/env.sh"
 source ~/src/manifest-cli/completions/manifest.bash
 source ~/.aliases # see the manifest
+source ~/.aliases # replaces ~/.manifest-cli/completions
+source ~/.manifest-cli-extras/mine.sh
+source ~/dotfiles/.manifest-cli/aliases.sh
+source ~/work/opt/manifest-cli/env.sh
 LINES
     {
         cat "$SANDBOX_HOME/own"
         printf '%s\n' 'source ~/.manifest-cli/completions/manifest.bash' \
             '. "/usr/local/share/manifest-cli/completions/manifest.bash"' \
+            '. "$HOME/.manifest-cli/completions/manifest.bash"' \
+            "source $SANDBOX_HOME/.manifest-cli/completions/manifest.bash" \
             'source /opt/manifest-cli/completions/manifest.bash'
     } > "$SANDBOX_HOME/.zshrc"
 

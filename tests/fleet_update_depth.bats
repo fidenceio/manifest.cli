@@ -258,11 +258,44 @@ disc_row() {
     export MANIFEST_CLI_FLEET_ROOT="$WS"
     # The real failure is _manifest_fleet_tsv_write_row refusing a credential;
     # git allows no such branch name, so the refusal is made here.
-    _manifest_fleet_tsv_write_row() { return 1; }
+    _manifest_fleet_tsv_write_row() { echo "refused: the reason" >&2; return 1; }
 
     run fleet_update -y
     [ "$status" -ne 0 ]
     [[ "$output" == *"manifest.fleet.tsv was not updated"* ]]
+    [[ "$output" == *"refused: the reason"* ]]
     cmp "$SCRATCH/before.tsv" "$WS/manifest.fleet.tsv"
     [ -z "$(find "$WS" -maxdepth 1 -name 'manifest.fleet.tsv.*')" ]
+}
+
+@test "landing: a roster write that is cut short leaves the roster byte-identical and fails the update" {
+    mkrepo "$WS/apps/alpha"
+    write_curated_tsv
+    printf "fleet:\n  name: demo\n" > "$WS/manifest.fleet.config.yaml"
+    local i
+    for i in $(seq 1 60); do printf 'false\tparked-%s\tparked/service-%s\tfalse\t\n' "$i" "$i"; done >> "$WS/manifest.fleet.tsv"
+    cp "$WS/manifest.fleet.tsv" "$SCRATCH/before.tsv"
+    export MANIFEST_CLI_FLEET_ROOT="$WS"
+    # A file-size limit makes a real write fail part way, as a full disk does.
+    limited_update() ( trap '' XFSZ; ulimit -f 1; fleet_update -y )
+
+    run limited_update
+    cmp "$SCRATCH/before.tsv" "$WS/manifest.fleet.tsv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"manifest.fleet.tsv was not updated"* ]]
+    # Control: without the limit the same update succeeds.
+    run fleet_update -y
+    [ "$status" -eq 0 ]
+}
+
+@test "landing: a failed chmod or rename is a failure, keeps the old file and leaves no temp" {
+    local step
+    for step in chmod mv; do
+        echo old > "$WS/f"; echo new > "$WS/f.tmp"
+        run bash -c 'source "$1/tests/helpers/setup.bash"; load_modules "fleet/manifest-fleet-detect.sh" "fleet/manifest-fleet.sh"
+            eval "$3() { return 1; }"; _fleet_land_staged_file "$2/f.tmp" "$2/f"' _ "$TEST_REPO_ROOT" "$WS" "$step"
+        [ "$status" -ne 0 ] || { echo "$step failure reported as success" >&2; return 1; }
+        [ "$(cat "$WS/f")" = "old" ]
+        [ ! -e "$WS/f.tmp" ]
+    done
 }

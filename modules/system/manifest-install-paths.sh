@@ -1164,8 +1164,9 @@ manifest_install_paths_assert_destructive_brew_safe() {
 # Matches any shell-profile line that:
 #   - exports a Manifest variable; every one is MANIFEST_CLI_*
 #   - prepends .manifest-cli or .local/bin to PATH (installer-style)
-#   - sources a file inside an install folder. It used to be any sourced path
-#     containing "manifest", which took a user's own `source ~/dotfiles/manifest-aliases.sh`
+#   - sources a file inside an install folder, the path anchored at its start so
+#     that a comment or a longer path naming one does not match. It used to be any
+#     sourced path containing "manifest", which took a user's own `source ~/dotfiles/manifest-aliases.sh`
 #     out of the profile; no release ever wrote a source line (TRACKER §3(g))
 #
 # It used to match any name starting with the first word of that prefix, a sweep
@@ -1178,9 +1179,10 @@ manifest_install_paths_assert_destructive_brew_safe() {
 # `export PATH="$HOME/.local/bin:$PATH"` — the line pipx and many other tools
 # need — out of the profile on every install and uninstall (TRACKER §3(g)).
 manifest_install_paths_profile_line_regex() {
-    local bin_ere
+    local bin_ere home_ere
     bin_ere="$(printf '%s' "$(manifest_install_paths_user_bin_dir)" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
-    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_CLI_[A-Z0-9_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
+    home_ere="$(printf '%s' "$HOME" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
+    printf '%s\n' "^[[:space:]]*(export[[:space:]]+MANIFEST_CLI_[A-Z0-9_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+[\"']?((~|\\\$HOME|\\\$\\{HOME\\}|${home_ere})/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
 }
 
 # Permission bits of a path, octal, from GNU or BSD stat; returns 1 when

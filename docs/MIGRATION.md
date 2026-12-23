@@ -19,37 +19,42 @@ This guide is for two kinds of reader.
   whose name starts with `MANIFEST` and an underscore from your shell profile. Those are
   yours and now stay. A `MANIFEST_CLI_` name that contains a digit is now removed too; it
   used to be left behind.
-- *Who is affected.* Anyone who exports a variable of their own with that first word.
-- *What to do.* If such a line went missing, it is in the backup beside the profile,
-  named `<profile>.manifest-backup-<date>`. A leftover export from a release older than
-  the `MANIFEST_CLI_` names does nothing; delete it by hand if you want it gone.
+- *Who is affected.* Anyone whose shell profile exports a variable of their own that
+  starts with `MANIFEST` and an underscore but not with `MANIFEST_CLI_`.
+- *What to do.* If such a line went missing, copy it back from the backup beside the
+  profile, named `<profile>.manifest-backup-<date>-<time>`. Manifest does not
+  read a variable without the `MANIFEST_CLI_` prefix, so delete an old one by hand if you
+  do not want it.
 
 ## Install and uninstall keep your own `source` lines — its release is the first CHANGELOG entry that mentions `user's own source lines`
 
 - *What changed.* The installer, `manifest reinstall` and `manifest uninstall` removed
   every line of your shell profile that sourced a path containing `manifest`, such as
-  `source ~/dotfiles/manifest-aliases.sh`. They now remove a `source` line only when it
-  names a file inside a Manifest install folder: `~/.manifest-cli`,
-  `/usr/local/share/manifest-cli` or `/opt/manifest-cli`.
+  `source ~/dotfiles/manifest-aliases.sh`. They now remove a `source` line only when its
+  path starts with a Manifest install folder: `~/.manifest-cli`,
+  `/usr/local/share/manifest-cli` or `/opt/manifest-cli`. A line you added for a
+  Homebrew or custom install folder now stays after an uninstall; delete it by hand.
 - *Who is affected.* Anyone whose profile sources a file of their own with `manifest` in
   its path, Kubernetes manifests included.
-- *What to do.* If such a line went missing, it is in the backup beside the profile,
-  named `<profile>.manifest-backup-<date>`.
+- *What to do.* If such a line went missing, copy it back from the backup beside the
+  profile, named `<profile>.manifest-backup-<date>-<time>`.
 
-## Fleet files keep their permissions, and a failed roster update changes nothing — its release is the first CHANGELOG entry that mentions `fleet file Manifest rewrites keeps its permissions`
+## Fleet files keep their permissions, and a failed roster update leaves the roster as it was — its release is the first CHANGELOG entry that mentions `fleet file Manifest rewrites keeps its permissions`
 
 - *What changed.* Manifest gave the fleet root's `.gitignore`, its version file and
   `manifest.fleet.tsv` your default permissions each time it rewrote them, so a file you
   had made private became readable by others. Each now keeps the permissions it has.
   `manifest update fleet -y` and `manifest init fleet -y` also replaced
-  `manifest.fleet.tsv` with a cut-short copy when building the new list failed, and
-  reported success. The file is now left as it was, and the command says so and exits 1.
+  `manifest.fleet.tsv` with a cut-short copy when building the new list failed or
+  the disk was full, and reported success. The file is now left as it was, and the command says so and exits 1.
   The new list is no longer staged in `manifest.fleet.tsv.tmp`, which replaced a file of
   yours with that name.
 - *Who is affected.* Anyone with a fleet root whose files have permissions other than
   the default, and any script that relied on exit 0 from those two commands.
 - *What to do.* If you had restricted one of these files, check its permissions and set
-  them again once.
+  them again once. If either command now exits 1, fix the reason it prints and run it
+  again. `manifest update fleet -y` may already have added the new members to
+  `manifest.fleet.config.yaml`; only the roster is unchanged.
 
 ## A `docs/INDEX.md` that is a link with no target is left alone — its release is the first CHANGELOG entry that mentions `docs/INDEX.md that is a link with no target`
 
@@ -58,8 +63,9 @@ This guide is for two kinds of reader.
   the file the link named, wherever it was, outside the project included. When it was a
   directory, the write failed and was still reported as generated. Both are now left as
   they are, with a warning that names the path; only a missing index is created.
-- *Who is affected.* Anyone with a `docs/INDEX.md` that is a link or a folder, including
-  in a repository you cloned.
+- *Who is affected.* Anyone whose `docs/INDEX.md` is a folder, or a link to a file that
+  does not exist, including in a repository you cloned. A link to an existing file works
+  as before.
 - *What to do.* If a link there pointed outside the project, check the file it named
   and remove it if Manifest created it.
 

@@ -700,6 +700,7 @@ ALL_ARMS="create empty-overwrite stale-out-of-step stale-missing-version preserv
     cmp "$SCRATCH-before" "$SCRATCH/manifest.fleet.tsv"
     [ "$status" -eq 1 ]
     [[ "$output" == *"manifest.fleet.tsv was not updated"* ]]
+    [[ "$output" == *"credential"* ]]     # the reason, not only the refusal
 
     # Without the refused row the same refresh lands, at the file's own mode.
     rm -rf "$SCRATCH/manifest.fleet.config.yaml"

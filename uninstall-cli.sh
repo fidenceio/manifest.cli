@@ -92,8 +92,9 @@ Artifacts considered:
           files under ~/.manifest-cloud/cli-plugins/. Under --purge a declared
           path that leaves your home folder or that git tracks is refused
   - Shell completions: manual (~/.local/share, ~/.zsh) and Homebrew bash/zsh targets
-  - Shell-profile entries: MANIFEST_CLI_* exports, manifest-cli PATH adds,
-    source/. lines referencing manifest, in zsh/bash/profile rc files
+  - Shell-profile entries: MANIFEST_CLI_* exports, manifest-cli PATH adds, and
+    source/. lines that name a file inside a Manifest install folder, in
+    zsh/bash/profile rc files
 EOF
 }
 
@@ -180,8 +181,9 @@ else
     # took a user's own `export PATH="$HOME/.local/bin:$PATH"` out of the
     # profile (TRACKER §3(g)).
     _bin_ere="$(printf '%s' "$HOME/.local/bin" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
-    PROFILE_LINE_REGEX="^[[:space:]]*(export[[:space:]]+MANIFEST_CLI_[A-Z0-9_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${_bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+.*(/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
-    unset _bin_ere
+    _home_ere="$(printf '%s' "$HOME" | sed 's/[][\.*^$(){}?+|/]/\\&/g')"
+    PROFILE_LINE_REGEX="^[[:space:]]*(export[[:space:]]+MANIFEST_CLI_[A-Z0-9_]+=|export[[:space:]]+PATH=.*\\.manifest-cli|export[[:space:]]+PATH=\"${_bin_ere}:\\\$PATH\"[[:space:]]*\$|(\\.|source)[[:space:]]+[\"']?((~|\\\$HOME|\\\$\\{HOME\\}|${_home_ere})/\\.manifest-cli|/usr/local/share/manifest-cli|/opt/manifest-cli)/)"
+    unset _bin_ere _home_ere
     BREW_FORMULA="fidenceio/tap/manifest"
     BREW_TAP="fidenceio/tap"
     # Without the module there is no way to tell the runtime from the user's

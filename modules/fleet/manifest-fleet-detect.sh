@@ -1112,6 +1112,9 @@ _fleet_tsv_header_depth() {
 #   Returns count of new/appended entries via stderr as "NEW:<count>"
 # -----------------------------------------------------------------------------
 merge_update_tsv() {
+    # Every line written is checked. The caller renames this output over the
+    # roster, so a write cut short by a full disk must be a failure: ignoring
+    # one dropped the remaining rows and exited 0 (TRACKER §3).
     local discovered="$1"
     local existing_tsv="$2"
     local root_dir="$3"
@@ -1157,16 +1160,16 @@ merge_update_tsv() {
         # legacy roster, dropping the REMOTE_URL column).
         while IFS= read -r line || [[ -n "$line" ]]; do
             case "$line" in
-                "# Last scanned: "*) echo "# Last scanned: $scan_date"; continue ;;
+                "# Last scanned: "*) echo "# Last scanned: $scan_date" || return 1; continue ;;
                 '# SELECT'*)
                     if [[ "$legacy" == "true" ]]; then
-                        _manifest_fleet_tsv_header_line
+                        _manifest_fleet_tsv_header_line || return 1
                     else
-                        printf '%s\n' "$line"
+                        printf '%s\n' "$line" || return 1
                     fi
                     continue
                     ;;
-                '#'*|'') printf '%s\n' "$line"; continue ;;
+                '#'*|'') printf '%s\n' "$line" || return 1; continue ;;
             esac
             if [[ "$legacy" == "true" ]]; then
                 local old_fields=()
@@ -1176,10 +1179,10 @@ merge_update_tsv() {
                     "${old_fields[${i_name:-1}]:-}" \
                     "${old_fields[${i_path:-2}]:-}" \
                     "${old_fields[${i_has_git:-3}]:-}" \
-                    "${old_fields[${i_branch:-5}]:-}"
+                    "${old_fields[${i_branch:-5}]:-}" || return 1
                 ((migrated_count += 1))
             else
-                printf '%s\n' "$line"
+                printf '%s\n' "$line" || return 1
             fi
         done < "$existing_tsv"
 
@@ -1245,13 +1248,13 @@ merge_update_tsv() {
     fi
 
     # Write header
-    echo "# MANIFEST FLEET — Directory Inventory"
-    echo "# Root: $root_dir"
-    echo "# Depth: $depth"
-    echo "# Last scanned: $scan_date"
-    echo "# Canonical config: manifest.fleet.config.yaml"
-    echo "# Toggle the SELECT column (true/false) — update/ship/status honor it directly. (manifest init fleet is the first-time scaffold step only.)"
-    _manifest_fleet_tsv_header_line
+    echo "# MANIFEST FLEET — Directory Inventory" || return 1
+    echo "# Root: $root_dir" || return 1
+    echo "# Depth: $depth" || return 1
+    echo "# Last scanned: $scan_date" || return 1
+    echo "# Canonical config: manifest.fleet.config.yaml" || return 1
+    echo "# Toggle the SELECT column (true/false) — update/ship/status honor it directly. (manifest init fleet is the first-time scaffold step only.)" || return 1
+    _manifest_fleet_tsv_header_line || return 1
 
     # Write data rows, preserving existing selections
     local new_count=0
