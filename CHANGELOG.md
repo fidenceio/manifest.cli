@@ -1,5 +1,21 @@
 # Changelog
 
+## [70.1.3] - 2026-12-24
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(uninstall): the cleanup clears MANIFEST_CLI_ variables only, in the shell profile and in the running process. Install, reinstall and uninstall also removed exports of your own that only shared the first word of the prefix, and left behind Manifest names containing a digit (§3(g))
+- Fix(uninstall): the profile cleanup keeps the user's own source lines. A line is removed only when the path it sources starts with a Manifest install folder; before, any path containing "manifest" was enough (§3(g))
+- Fix(fleet): a fleet file Manifest rewrites keeps its permissions. The fleet root's .gitignore, version file and manifest.fleet.tsv went back to the default permissions on every rewrite (§3)
+- Fix(fleet): `manifest update fleet -y` and `manifest init fleet -y` exit 1 and leave manifest.fleet.tsv as it was when the new list cannot be built or the disk is full. They replaced it with a cut-short copy and reported success (§3)
+- Fix(docs): a docs/INDEX.md that is a link with no target, or a folder, is left alone with a warning. `manifest docs` and a ship created the file the link named, even outside the project, and reported a failed write as generated (§3)
+- Fix(security): the security report says file operations are not checked. It rated them secure because of path validation that nothing ran; that helper and five others nothing called are deleted (§3)
+- Docs: the command reference and transaction map say the cleanup sweep never removes anything inside the archive, and the migration guide covers each behavior change above (§3(f))
+- Docs(tracker): retire §3, re-file its two open sweeps as §21e and §66(c), and take §111(b) first
+
+
 ## [70.1.2] - 2026-12-21
 
 **Release Type:** Patch
@@ -119,31 +135,3 @@
 - Fix(uninstall)!: remove only the runtime from ~/.manifest-cli and keep user state unless uninstall --purge; refuse paths git tracks
 - Docs: say uninstall keeps your configuration and state, and what uninstall --purge removes
 - Docs(tracker): record §3 (vii) and part of (v) fixed, and the uninstall leads found in review
-
-
-## [67.0.0] - 2026-12-07
-
-**Release Type:** Major
-
-### Changes
-
-- Docs(tracker): file §136 (the green-run cache key names no operating system) and say what of §134's mutation harness survives
-- Fix(fleet): the not-carried report counts paths, and stops naming a file the root already tracks (§137)
-- Docs: say what the fleet root's not-carried count covers, and when a tracked file is listed again (§137)
-- Docs(tracker): retire §137 and file §138 (the root's own config layer, a fixed type list, two copies of the secret shapes, and a case-only rename)
-- Fix(uninstall)!: remove only a Manifest install, and refuse any other directory an install variable names (§3)
-- Fix(init): leave a comments-only .gitignore alone, in a repository and at a fleet root (§3(b))
-- Fix(init): never append a .gitignore rule that would ignore files the repository tracks (§1(b))
-- Fix(cleanup): sweep empty folders under the docs folder only, and never overwrite an archived report (§3(e), §3(f))
-- Fix(config)!: refuse a list setting that is not a comma string instead of narrowing it to its first line (§2(c))
-- Fix(version): version.sync keeps each file's permissions and no longer writes through a fixed temporary name (§3)
-- Fix(time): the cache cleanup removes only its own stale file (§3)
-- Fix(fleet)!: stop at a group root — one fleet-root walk, no roster row inside a group, and no fleet init inside a fleet (§93a, §93d)
-- Fix(fleet)!: lock every member before a fleet ship changes any, and share one repo lock across worktrees (§93e)
-- Docs: migration notes for the batch and for the group-root safeguards, the fleet managers and groups design, and commit sign-off
-- Docs(tracker): mark §93a, §93e, §3(b), (e), (f), §1(b) and the version.sync and time-cache asymmetries fixed, narrow §2(c) and §93d, file §139 and §141, rebuild §140 on the manager design, and file §3(vii)
-- Fix(fleet): a refused roster or unreadable fleet definition says the command stopped instead of advising to find a fleet, and the empty-member refusal names the commands it stops (§93d)
-- Docs: name the group-root release by its CHANGELOG entry instead of a version number, and say which fleet definition shapes are roots (§93d)
-- Docs(tracker): record the §93d message fixes and the plan fleet decision, container legs r5 and r6, the env.prefix org-slug conflict under §106, and three round-3D leads under §11
-- Fix(fleet)!: add fleet records a path typed through a symlink relative to the physical fleet root, and refuses a path outside it
-- Docs: name fleet managers <fleet>._fleet and groups <fleet>.<group>._fleet, add the <fleet>._assets repository to the design, and record the second ship attempt and round 3F leads in the tracker
