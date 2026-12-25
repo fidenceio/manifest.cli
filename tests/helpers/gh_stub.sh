@@ -18,6 +18,11 @@
 #                                     contract (existing scenarios unchanged).
 #   MANIFEST_CLI_GH_STUB_RUN_LIST_EXIT - exit code for `gh run list` when the
 #                                     RUN_LIST hook is active (default 0)
+#   MANIFEST_CLI_GH_STUB_RUN_LIST_JSON - when SET, a JSON array of runs, newest
+#                                     first. `gh run list` applies --event,
+#                                     --limit and --jq to it as gh does, so a
+#                                     test can check WHICH run a filter picks;
+#                                     the canned STDOUT hook cannot. Needs jq.
 #
 # The stub never touches the network. Each invocation is recorded so tests
 # can assert exactly what was called.
@@ -30,6 +35,24 @@ if [[ -n "${MANIFEST_CLI_GH_STUB_LOG:-}" ]]; then
         printf '\t%s' "$arg" >> "$MANIFEST_CLI_GH_STUB_LOG"
     done
     printf '\n' >> "$MANIFEST_CLI_GH_STUB_LOG"
+fi
+
+if [[ "${1:-}" == "run" && "${2:-}" == "list" \
+    && -n "${MANIFEST_CLI_GH_STUB_RUN_LIST_JSON+set}" ]]; then
+    event="" limit=20 filter="."
+    shift 2
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --event) event="$2"; shift ;;
+            --limit) limit="$2"; shift ;;
+            --jq) filter="$2"; shift ;;
+        esac
+        shift
+    done
+    jq -c --arg event "$event" --argjson limit "$limit" \
+        '[.[] | select($event == "" or .event == $event)][:$limit]' \
+        <<<"$MANIFEST_CLI_GH_STUB_RUN_LIST_JSON" | jq -r "$filter"
+    exit $?
 fi
 
 # `gh run list` hook (opt-in, keyed on the variable being SET): lets one test

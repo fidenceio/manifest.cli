@@ -43,7 +43,8 @@ setup() {
 teardown() {
     unset MANIFEST_CLI_GH_STUB_LOG MANIFEST_CLI_GH_STUB_EXIT MANIFEST_CLI_GH_STUB_AUTH_EXIT \
         MANIFEST_CLI_GH_STUB_STDOUT MANIFEST_CLI_GH_STUB_STDERR \
-        MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT MANIFEST_CLI_GH_STUB_RUN_LIST_EXIT
+        MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT MANIFEST_CLI_GH_STUB_RUN_LIST_EXIT \
+        MANIFEST_CLI_GH_STUB_RUN_LIST_JSON
     unset MANIFEST_CLI_RELEASE_REQUIRE_CI_GREEN MANIFEST_CLI_GIT_DEFAULT_BRANCH
     unset MANIFEST_CLI_SHIP_CI_REPORT_ATTEMPTS MANIFEST_CLI_SHIP_CI_REPORT_DELAY_SECONDS
     unset MANIFEST_CLI_AUTO_CONFIRM
@@ -241,6 +242,74 @@ SHIM
     grep -q -e $'--status\tcompleted' <<<"$calls"
     # The stub prints its canned row whatever is asked for, so check the request.
     grep -q -E -e $'--json\t[^\t]*headSha' <<<"$calls"
+}
+
+# --- whose run it is ------------------------------------------------------------
+# `gh run list --branch main` matches the NAME of a run's head branch, so it also
+# returns pull-request runs from a fork whose own branch is called main. Such a
+# run says nothing about origin's branch, in either direction (§111(d)).
+
+# One run object: id, event, conclusion, sha.
+ci_run() {
+    printf '{"databaseId":%s,"event":"%s","conclusion":"%s","headSha":"%s","url":"https://example.invalid/runs/%s"}' \
+        "$1" "$2" "$3" "$4" "$1"
+}
+FORK_SHA="ffffffffffffffffffffffffffffffffffffffff"
+
+@test "ci verdict: a red pull-request run from a fork's main cannot refuse a ship over a green branch" {
+    mk_ci_checkout
+    gh_stub_install
+    local event
+    for event in pull_request pull_request_target; do
+        export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 902 "$event" failure "$FORK_SHA"),$(ci_run 901 push success "$REMOTE_HEAD_SHA")]"
+        run manifest_ship_ci_verdict_preflight
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"CI green on origin/main (run 901)."* ]]
+    done
+}
+
+@test "ci verdict: a green pull-request run from a fork's main cannot hide a red branch" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 902 pull_request success "$FORK_SHA"),$(ci_run 901 push failure "$REMOTE_HEAD_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 901 concluded failure"* ]]
+}
+
+@test "ci verdict: a page full of pull-request runs cannot push a red branch out of view" {
+    mk_ci_checkout
+    gh_stub_install
+    local runs="" i
+    for (( i = 1100; i > 1000; i-- )); do
+        runs+="$(ci_run "$i" pull_request success "$FORK_SHA"),"
+    done
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[${runs}$(ci_run 901 push failure "$REMOTE_HEAD_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 901 concluded failure"* ]]
+}
+
+@test "ci verdict: a red scheduled run newer than a green push still refuses" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 902 schedule failure "$REMOTE_HEAD_SHA"),$(ci_run 901 push success "$REMOTE_HEAD_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 902 concluded failure"* ]]
+}
+
+@test "ci verdict: only pull-request runs is no completed run on the branch" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 902 pull_request failure "$FORK_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CI verdict: unverified — no completed 'tests' workflow run on origin/main yet"* ]]
 }
 
 # --- announced degradations (absence is not a verdict, §6) -------------------

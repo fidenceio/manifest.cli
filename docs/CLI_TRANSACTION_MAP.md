@@ -51,7 +51,8 @@ feature is turned on:
    that only one `ship repo` applies in a repository at a time.
 4. CI verdict gate. Manifest reads the result of the latest *completed* run of the
    `tests` workflow on `origin`. If that run is red, Manifest refuses before it changes
-   anything, whichever commit the run tested. A preview makes no `gh` call. A green run
+   anything, whichever commit the run tested. Runs for pull requests are ignored, because
+   a fork's branch can have the same name. A preview makes no `gh` call. A green run
    counts only when it tested the commit that is now the head of the default branch on
    `origin`, which Manifest reads with `git ls-remote`. When it tested another commit,
    when that head cannot be read, or when there is no result to read (no `gh`, not

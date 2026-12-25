@@ -12,7 +12,21 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A ship says CI is green only for the commit at the head of the branch — the newest change; its release is the first CHANGELOG entry that mentions `CI green only for the commit at the branch head`
+## A ship ignores CI runs for pull requests — the newest change; its release is the first CHANGELOG entry that mentions `ignores CI runs for pull requests`
+
+- *What changed.* Before a publishing release, `manifest ship` looks up the latest
+  completed run of the `tests` workflow on the default branch. GitHub finds those runs by
+  branch name, so the list also held runs for pull requests from a fork whose own branch
+  had that name. On a public repository, a stranger's failed run could stop your release,
+  and a stranger's passing run could hide a failure on your branch. Runs for pull requests
+  are now ignored. Runs started by a push, a schedule or by hand still count.
+- *Who is affected.* Anyone who publishes from a repository other people can fork. If your
+  `tests` workflow runs only for pull requests, the release now prints `CI verdict:
+  unverified` and goes on.
+- *What to do.* Upgrade. If `tests` runs only for pull requests, add a `push` trigger for
+  the default branch so that a release has a result to read.
+
+## A ship says CI is green only for the commit at the head of the branch — its release is the first CHANGELOG entry that mentions `CI green only for the commit at the branch head`
 
 - *What changed.* Before a publishing release, `manifest ship` reads the latest completed
   run of the `tests` workflow on the default branch. When that run had passed, it printed

@@ -411,6 +411,8 @@ _manifest_ci_row_parse() {
 # last fetch, and local HEAD usually holds the unpushed commits being shipped. A
 # red run refuses whichever commit it ran on.
 #
+# Pull-request runs are never read (§111(d)); see _manifest_ship_latest_branch_run.
+#
 # Override: release.require_ci_green (MANIFEST_CLI_RELEASE_REQUIRE_CI_GREEN),
 # default true. false keeps the query and prints the finding but never
 # refuses — the override changes the binding, not the visibility.
@@ -471,6 +473,32 @@ _manifest_ship_report_green_run() {
     return 0
 }
 
+# Print the row of the latest completed run of a workflow on origin's own branch;
+# nothing when there is none. Returns 1 when gh cannot list runs.
+#
+# `--branch` matches the NAME of a run's head branch, so it also returns runs of
+# pull requests from a fork whose branch has the same name. Anyone can open one
+# on a public repository, and its result would refuse a ship over a green branch
+# or hide a red one. So every pull_request* event is dropped. Scheduled and
+# manual runs stay: a red nightly is a verdict on the branch.
+#
+# The second query runs only when the first finds nothing, so that a page full of
+# pull-request runs cannot push the branch's own result out of view.
+_manifest_ship_latest_branch_run() {
+    local workflow="$1" branch="$2" row
+    # TSV via --jq keeps parsing free of a jq dependency.
+    local filter='[.[] | select((.event // "") | startswith("pull_request") | not)] | if length == 0 then empty else "\(.[0].databaseId)\t\(.[0].conclusion // "")\t\(.[0].url // "")\t\(.[0].headSha // "")" end'
+    local query=(gh run list --workflow "$workflow" --branch "$branch" --status completed
+        --json "databaseId,conclusion,url,headSha,event" --jq "$filter")
+
+    row="$("${query[@]}" --limit 100 2>/dev/null)" || return 1
+    if [[ -z "$row" ]]; then
+        row="$("${query[@]}" --event push --limit 1 2>/dev/null)" || return 1
+    fi
+    [[ -z "$row" ]] || printf '%s\n' "$row"
+    return 0
+}
+
 manifest_ship_ci_verdict_preflight() {
     local branch="${MANIFEST_CLI_GIT_DEFAULT_BRANCH:-main}"
     local workflow="tests"
@@ -484,13 +512,8 @@ manifest_ship_ci_verdict_preflight() {
         return 0
     fi
 
-    # One read call; TSV via --jq keeps parsing free of a jq dependency
-    # (same shape as manifest_ship_bottle_ci_refresh_status).
     local row
-    if ! row="$(gh run list --workflow "$workflow" --branch "$branch" --status completed --limit 1 \
-        --json databaseId,conclusion,url,headSha \
-        --jq 'if length == 0 then empty else "\(.[0].databaseId)\t\(.[0].conclusion // "")\t\(.[0].url // "")\t\(.[0].headSha // "")" end' \
-        2>/dev/null)"; then
+    if ! row="$(_manifest_ship_latest_branch_run "$workflow" "$branch")"; then
         echo "CI verdict: unverified — could not list '${workflow}' workflow runs on origin/${branch} (gh error, no network, or the workflow never ran); proceeding without origin CI confirmation."
         return 0
     fi
