@@ -12,7 +12,22 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## Install and uninstall clear `MANIFEST_CLI_` variables only — the newest change; its release is the first CHANGELOG entry that mentions `clears MANIFEST_CLI_ variables only`
+## A ship says CI is green only for the commit at the head of the branch — the newest change; its release is the first CHANGELOG entry that mentions `CI green only for the commit at the branch head`
+
+- *What changed.* Before a publishing release, `manifest ship` reads the latest completed
+  run of the `tests` workflow on the default branch. When that run had passed, it printed
+  `CI green` without checking which commit the run had tested, so a run from weeks ago
+  counted. It now compares that commit with the head of the branch on `origin`. If they
+  differ, or the head cannot be read, it prints `CI verdict: unverified` with the run and
+  its commit, and the release goes on. A failed run still stops the release, whichever
+  commit it tested. `manifest init`'s ship check prints the same lines.
+- *Who is affected.* Anyone whose `tests` workflow does not run on every push: Actions is
+  off, or a `paths:` filter skips some pushes. You also see the new line while the run for
+  your latest push is still in progress. No exit status changes.
+- *What to do.* Nothing, unless a script looks for the `CI green` line. To get that line
+  back, let the workflow finish on the latest commit before you ship.
+
+## Install and uninstall clear `MANIFEST_CLI_` variables only — its release is the first CHANGELOG entry that mentions `clears MANIFEST_CLI_ variables only`
 
 - *What changed.* Every Manifest variable starts with `MANIFEST_CLI_`. The installer,
   `manifest reinstall` and `manifest uninstall` also removed exports of any other variable

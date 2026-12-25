@@ -51,7 +51,10 @@ feature is turned on:
    that only one `ship repo` applies in a repository at a time.
 4. CI verdict gate. Manifest reads the result of the latest *completed* run of the
    `tests` workflow on `origin`. If that run is red, Manifest refuses before it changes
-   anything. A preview makes no `gh` call. When the result cannot be read (no `gh`, not
+   anything, whichever commit the run tested. A preview makes no `gh` call. A green run
+   counts only when it tested the commit that is now the head of the default branch on
+   `origin`, which Manifest reads with `git ls-remote`. When it tested another commit,
+   when that head cannot be read, or when there is no result to read (no `gh`, not
    signed in, no completed run, or a result such as `cancelled`), Manifest says the
    verdict is *unverified*. It does not treat it as green, and the release goes on.
    `release.require_ci_green: false` lets a release go on despite a red run; the

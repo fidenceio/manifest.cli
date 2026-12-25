@@ -6,9 +6,11 @@
 # across two releases unnoticed. Contract under test:
 #
 #   - pre-flight: latest COMPLETED `tests` run on origin/<default branch> —
-#     failure REFUSES (naming run id + URL), success proceeds (naming the run),
-#     and EVERY degradation (no gh, unauthenticated, gh error, no completed
-#     run, neutral conclusion) is an announced "unverified" skip that proceeds.
+#     failure REFUSES (naming run id + URL), success on the commit that is the
+#     branch head on the remote proceeds (naming the run), and EVERY degradation
+#     (no gh, unauthenticated, gh error, no completed run, neutral conclusion, a
+#     green run for any other commit, a head that cannot be read) is an announced
+#     "unverified" skip that proceeds.
 #     Announced skip is not a pass (§6: absence is not a verdict).
 #   - override: release.require_ci_green=false keeps the query and the printed
 #     finding but never refuses.
@@ -32,6 +34,8 @@ setup() {
     source "$TEST_REPO_ROOT/modules/core/manifest-requirements.sh"
     # shellcheck disable=SC1091
     source "$TEST_REPO_ROOT/modules/core/manifest-shared-utils.sh"
+    # shellcheck disable=SC1091
+    source "$TEST_REPO_ROOT/modules/git/manifest-git.sh"
     # shellcheck disable=SC1091
     source "$TEST_REPO_ROOT/modules/workflow/manifest-orchestrator.sh"
 }
@@ -62,7 +66,47 @@ run_manifest() {
 }
 
 RED_ROW=$'424242\tfailure\thttps://github.com/acme/svc/actions/runs/424242'
-GREEN_ROW=$'171717\tsuccess\thttps://github.com/acme/svc/actions/runs/171717'
+
+# The row the pre-flight asks for when run 171717 was green on commit $1.
+green_row_for() {
+    printf '171717\tsuccess\thttps://github.com/acme/svc/actions/runs/171717\t%s' "$1"
+}
+
+_ci_commit() {
+    git -C "$1" -c user.email=test@example.com -c user.name=test commit -q --allow-empty -m "$2"
+}
+
+# A checkout with its own bare origin in which three commits that are easy to
+# confuse all differ, so a verdict compared with the wrong one fails a test:
+#   TRACKED_SHA      the local origin/<branch> ref, as stale as the last fetch
+#   REMOTE_HEAD_SHA  the branch head on the remote, two commits later, pushed by
+#                    a second clone; this checkout does not have the commit
+#   LOCAL_HEAD_SHA   the local HEAD, an unpushed commit on top of TRACKED_SHA
+# Leaves the test inside the checkout.
+mk_ci_checkout() {
+    local branch="${1:-main}"
+    CI_ORIGIN="$SCRATCH/origin.git"
+    git init -q --bare "$CI_ORIGIN"
+    git -C "$CI_ORIGIN" symbolic-ref HEAD "refs/heads/$branch"
+    git init -q "$SCRATCH/work/ci"
+    git -C "$SCRATCH/work/ci" symbolic-ref HEAD "refs/heads/$branch"
+    git -C "$SCRATCH/work/ci" remote add origin "$CI_ORIGIN"
+    _ci_commit "$SCRATCH/work/ci" "first"
+    git -C "$SCRATCH/work/ci" push -q origin "$branch"
+    git clone -q "$CI_ORIGIN" "$SCRATCH/work/other"
+    _ci_commit "$SCRATCH/work/other" "second"
+    _ci_commit "$SCRATCH/work/other" "third"
+    git -C "$SCRATCH/work/other" push -q origin "$branch"
+    _ci_commit "$SCRATCH/work/ci" "unpushed"
+    cd "$SCRATCH/work/ci"
+    TRACKED_SHA="$(git rev-parse "refs/remotes/origin/$branch")"
+    REMOTE_HEAD_SHA="$(git -C "$CI_ORIGIN" rev-parse "refs/heads/$branch")"
+    LOCAL_HEAD_SHA="$(git rev-parse HEAD)"
+    [ "$TRACKED_SHA" != "$REMOTE_HEAD_SHA" ]
+    [ "$TRACKED_SHA" != "$LOCAL_HEAD_SHA" ]
+    [ "$REMOTE_HEAD_SHA" != "$LOCAL_HEAD_SHA" ]
+    refute git cat-file -e "$REMOTE_HEAD_SHA"
+}
 
 # --- pre-flight verdicts -------------------------------------------------------
 
@@ -77,28 +121,126 @@ GREEN_ROW=$'171717\tsuccess\thttps://github.com/acme/svc/actions/runs/171717'
     [[ "$output" == *"release.require_ci_green=false"* ]]
 }
 
-@test "ci verdict: a green completed run proceeds, naming the run" {
+@test "ci verdict: a green run on the remote's branch head proceeds, naming the run" {
+    mk_ci_checkout
     gh_stub_install
-    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$GREEN_ROW"
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$REMOTE_HEAD_SHA")"
 
     run manifest_ship_ci_verdict_preflight
     [ "$status" -eq 0 ]
     [[ "$output" == *"CI green on origin/main (run 171717)."* ]]
+    [[ "$output" != *"unverified"* ]]
 }
 
-@test "ci verdict: the query names the tests workflow, the configured default branch, completed only" {
+@test "ci verdict: a green run on an older commit is unverified and says how far behind it is" {
+    mk_ci_checkout
+    # Bring the commits here without moving the local origin/main ref.
+    git fetch -q "$CI_ORIGIN" main
+    [ "$(git rev-parse refs/remotes/origin/main)" = "$TRACKED_SHA" ]
     gh_stub_install
-    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$GREEN_ROW"
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$TRACKED_SHA")"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CI verdict: unverified — run 171717 was green on ${TRACKED_SHA:0:7}, 2 commits behind origin/main"* ]]
+    [[ "$output" != *"CI green"* ]]
+}
+
+@test "ci verdict: a green run is unverified when the remote head was never fetched, which is also a head whose own run is still in flight" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$TRACKED_SHA")"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CI verdict: unverified — run 171717 was green on ${TRACKED_SHA:0:7}, which is not the head of origin/main"* ]]
+    [[ "$output" != *"behind"* ]]
+    [[ "$output" != *"CI green"* ]]
+}
+
+@test "ci verdict: a green run on a commit that is not an ancestor of the head claims no distance" {
+    mk_ci_checkout
+    git fetch -q "$CI_ORIGIN" main
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$LOCAL_HEAD_SHA")"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"run 171717 was green on ${LOCAL_HEAD_SHA:0:7}, which is not the head of origin/main"* ]]
+    [[ "$output" != *"behind"* ]]
+}
+
+@test "ci verdict: a green run is unverified when the head of the branch cannot be read" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$REMOTE_HEAD_SHA")"
+    git remote set-url origin "$SCRATCH/no-such-origin.git"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CI verdict: unverified — run 171717 was green on ${REMOTE_HEAD_SHA:0:7}, and the head of origin/main could not be read"* ]]
+    [[ "$output" != *"CI green"* ]]
+}
+
+@test "ci verdict: a green row that names no commit is unverified" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "")"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"CI verdict: unverified — run 171717 was green, but the commit it tested could not be read"* ]]
+    [[ "$output" != *"CI green"* ]]
+}
+
+@test "ci verdict: a red run on an older commit still refuses, with a clean URL" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$RED_ROW"$'\t'"$TRACKED_SHA"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 424242 concluded failure — fix or override."* ]]
+    grep -qx '   Run: https://github.com/acme/svc/actions/runs/424242' <<<"$output"
+}
+
+@test "ci verdict: the remote head is read under a time limit and with git prompts off" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$REMOTE_HEAD_SHA")"
+    export TIMEOUT_LOG="$SCRATCH/timeout.log"
+    mkdir -p "$SCRATCH/timeout-bin"
+    cat > "$SCRATCH/timeout-bin/timeout" <<'SHIM'
+#!/usr/bin/env bash
+printf 'prompt=%s limit=%s cmd=%s\n' "${GIT_TERMINAL_PROMPT:-unset}" "$1" "${*:2}" >> "$TIMEOUT_LOG"
+exit 124
+SHIM
+    chmod +x "$SCRATCH/timeout-bin/timeout"
+    cp "$SCRATCH/timeout-bin/timeout" "$SCRATCH/timeout-bin/gtimeout"
+
+    PATH="$SCRATCH/timeout-bin:$PATH" run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 0 ]
+    # A read that hits the limit is a head that could not be read.
+    [[ "$output" == *"the head of origin/main could not be read"* ]]
+    grep -qx 'prompt=0 limit=15 cmd=git ls-remote origin refs/heads/main' "$TIMEOUT_LOG"
+}
+
+@test "ci verdict: the query names the tests workflow, the configured default branch, completed only, and the run's commit" {
+    mk_ci_checkout trunk
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_STDOUT="$(green_row_for "$REMOTE_HEAD_SHA")"
     export MANIFEST_CLI_GIT_DEFAULT_BRANCH="trunk"
 
     run manifest_ship_ci_verdict_preflight
     [ "$status" -eq 0 ]
-    [[ "$output" == *"origin/trunk"* ]]
+    [[ "$output" == *"CI green on origin/trunk (run 171717)."* ]]
     local calls
     calls="$(cat "$MANIFEST_CLI_GH_STUB_LOG")"
     grep -q -e $'--workflow\ttests' <<<"$calls"
     grep -q -e $'--branch\ttrunk' <<<"$calls"
     grep -q -e $'--status\tcompleted' <<<"$calls"
+    # The stub prints its canned row whatever is asked for, so check the request.
+    grep -q -E -e $'--json\t[^\t]*headSha' <<<"$calls"
 }
 
 # --- announced degradations (absence is not a verdict, §6) -------------------

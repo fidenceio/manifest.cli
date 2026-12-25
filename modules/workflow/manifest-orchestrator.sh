@@ -363,8 +363,9 @@ manifest_check_github_actions_for_head() {
     return 1
 }
 
-# Split one "id<TAB>conclusion<TAB>url" row (the --jq shape the CI-verdict
-# pre-flight and completion report request) into _MANIFEST_CLI_CI_ROW_{ID,CONCLUSION,URL}.
+# Split one "id<TAB>conclusion<TAB>url[<TAB>head sha]" row (the --jq shape the
+# CI-verdict pre-flight requests; the completion report asks for no head sha) into
+# _MANIFEST_CLI_CI_ROW_{ID,CONCLUSION,URL,SHA}. A field the row lacks is empty.
 # Positional splitting, NOT `IFS=$'\t' read`: tab is IFS whitespace, so read
 # collapses consecutive tabs and an EMPTY conclusion (an in-progress run) would
 # silently shift the URL into the conclusion field.
@@ -373,11 +374,15 @@ _manifest_ci_row_parse() {
     _MANIFEST_CLI_CI_ROW_ID="${row%%$'\t'*}"
     _MANIFEST_CLI_CI_ROW_CONCLUSION=""
     _MANIFEST_CLI_CI_ROW_URL=""
+    _MANIFEST_CLI_CI_ROW_SHA=""
     rest="${row#*$'\t'}"
     [ "$rest" = "$row" ] && return 0
     _MANIFEST_CLI_CI_ROW_CONCLUSION="${rest%%$'\t'*}"
-    local url="${rest#*$'\t'}"
-    [ "$url" = "$rest" ] || _MANIFEST_CLI_CI_ROW_URL="$url"
+    local tail="${rest#*$'\t'}"
+    [ "$tail" = "$rest" ] && return 0
+    _MANIFEST_CLI_CI_ROW_URL="${tail%%$'\t'*}"
+    local sha="${tail#*$'\t'}"
+    [ "$sha" = "$tail" ] || _MANIFEST_CLI_CI_ROW_SHA="$sha"
     return 0
 }
 
@@ -390,14 +395,21 @@ _manifest_ci_row_parse() {
 # origin for the latest COMPLETED `tests` run on the default branch:
 #
 #   concluded failure (or timed_out/startup_failure) -> REFUSE, naming run + URL
-#   concluded success                                -> proceed, stating it
+#   concluded success on the remote's branch head    -> proceed, stating it
+#   concluded success on any other commit            -> announced skip; proceed
 #   anything neutral (cancelled, skipped, ...)       -> announced skip; proceed
 #
 # Every degradation is ANNOUNCED, never silent (§6: absence is not a
 # verdict): no gh on PATH, gh unauthenticated, gh errors (no network, workflow
-# never registered), and no completed run yet each print exactly one line
-# stating which condition, then proceed. An announced skip is NOT a pass — the
-# wording is "unverified", never "green".
+# never registered), no completed run yet, a green run for a commit that is not
+# the branch head, and a branch head that cannot be read each print exactly one
+# line stating which condition, then proceed. An announced skip is NOT a pass —
+# the verdict is "unverified", never "CI green".
+#
+# "Branch head" is what the remote reports now (§111(b)). The pre-flight runs
+# before the ship syncs, so the local origin/<branch> ref is only as fresh as the
+# last fetch, and local HEAD usually holds the unpushed commits being shipped. A
+# red run refuses whichever commit it ran on.
 #
 # Override: release.require_ci_green (MANIFEST_CLI_RELEASE_REQUIRE_CI_GREEN),
 # default true. false keeps the query and prints the finding but never
@@ -405,6 +417,58 @@ _manifest_ci_row_parse() {
 
 manifest_ship_require_ci_green() {
     ! is_falsy "${MANIFEST_CLI_RELEASE_REQUIRE_CI_GREEN:-true}"
+}
+
+# Print the commit at the head of origin/<branch>, as the remote reports it.
+# Returns 1, printing nothing, when it cannot be read. Bounded and prompt-free,
+# because this runs before every publishing ship and only words a verdict; the
+# limit matches the `status --verify` probe, not the 300s of a push.
+_manifest_ship_remote_branch_head() {
+    local branch="$1" timeout_cmd refs sha ref
+    timeout_cmd="$(manifest_git_timeout_command)" || return 1
+    refs="$(GIT_TERMINAL_PROMPT=0 "$timeout_cmd" 15 \
+        git ls-remote origin "refs/heads/$branch" 2>/dev/null </dev/null)" || return 1
+    # ls-remote matches on the tail of a ref name, so take the exact ref only.
+    while IFS=$'\t' read -r sha ref; do
+        if [[ "$ref" == "refs/heads/$branch" && -n "$sha" ]]; then
+            printf '%s\n' "$sha"
+            return 0
+        fi
+    done <<<"$refs"
+    return 1
+}
+
+# Word the verdict for a run that concluded success: green only when it tested
+# the branch head on the remote. Never refuses — a green run for another commit
+# is missing evidence, not a failure.
+_manifest_ship_report_green_run() {
+    local branch="$1" run_id="$2" run_sha="$3"
+    local proceeding="proceeding without origin CI confirmation."
+    local head_sha behind
+
+    if [[ ! "$run_sha" =~ ^[0-9a-f]{40,64}$ ]]; then
+        echo "CI verdict: unverified — run ${run_id} was green, but the commit it tested could not be read; ${proceeding}"
+        return 0
+    fi
+    if ! head_sha="$(_manifest_ship_remote_branch_head "$branch")"; then
+        echo "CI verdict: unverified — run ${run_id} was green on ${run_sha:0:7}, and the head of origin/${branch} could not be read; ${proceeding}"
+        return 0
+    fi
+    if [[ "$run_sha" == "$head_sha" ]]; then
+        echo "✅ CI green on origin/${branch} (run ${run_id})."
+        return 0
+    fi
+    # The distance is known only when both commits are already here; a partial
+    # clone must not go to the network for them.
+    if GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$run_sha" "$head_sha" 2>/dev/null \
+        && behind="$(GIT_NO_LAZY_FETCH=1 git rev-list --count "${run_sha}..${head_sha}" 2>/dev/null)"; then
+        local commits="commits"
+        [[ "$behind" == "1" ]] && commits="commit"
+        echo "CI verdict: unverified — run ${run_id} was green on ${run_sha:0:7}, ${behind} ${commits} behind origin/${branch}; ${proceeding}"
+        return 0
+    fi
+    echo "CI verdict: unverified — run ${run_id} was green on ${run_sha:0:7}, which is not the head of origin/${branch}; ${proceeding}"
+    return 0
 }
 
 manifest_ship_ci_verdict_preflight() {
@@ -424,8 +488,8 @@ manifest_ship_ci_verdict_preflight() {
     # (same shape as manifest_ship_bottle_ci_refresh_status).
     local row
     if ! row="$(gh run list --workflow "$workflow" --branch "$branch" --status completed --limit 1 \
-        --json databaseId,conclusion,url \
-        --jq 'if length == 0 then empty else "\(.[0].databaseId)\t\(.[0].conclusion // "")\t\(.[0].url // "")" end' \
+        --json databaseId,conclusion,url,headSha \
+        --jq 'if length == 0 then empty else "\(.[0].databaseId)\t\(.[0].conclusion // "")\t\(.[0].url // "")\t\(.[0].headSha // "")" end' \
         2>/dev/null)"; then
         echo "CI verdict: unverified — could not list '${workflow}' workflow runs on origin/${branch} (gh error, no network, or the workflow never ran); proceeding without origin CI confirmation."
         return 0
@@ -443,7 +507,7 @@ manifest_ship_ci_verdict_preflight() {
 
     case "$conclusion" in
         success)
-            echo "✅ CI green on origin/${branch} (run ${run_id})."
+            _manifest_ship_report_green_run "$branch" "$run_id" "$_MANIFEST_CLI_CI_ROW_SHA"
             return 0
             ;;
         failure|timed_out|startup_failure)
