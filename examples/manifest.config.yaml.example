@@ -135,7 +135,8 @@ release:
   # gate_grace_within — the grace period after a ship. When the last full gate
   # passed within this window, on this operating system, and its release was
   # tagged, the next ship's gate runs only the tests for what changed since that
-  # tag (./scripts/run-tests.sh --changed). Anything the change map cannot place
+  # tag (./scripts/run-tests.sh --changed). A release that paused for its notes
+  # is treated the same way when it is re-run. Anything the change map cannot place
   # still runs the full suite. Only the auto-detected ./scripts/run-tests.sh
   # gate at the full tier narrows; a gate_command is never altered.
   # Values: 30m, 1h, 90s, or "off".

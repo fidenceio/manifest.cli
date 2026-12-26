@@ -297,6 +297,113 @@ _handoff_state_date() {
     [ ! -d "$SCRATCH/work/.git/manifest-ship/handoff" ]
 }
 
+# --- the gate on the re-run (§144(c)) ---------------------------------------
+# A project whose runner implements --changed and logs what it was asked to run.
+write_gated_repo() {
+    write_repo
+    local w="$SCRATCH/work"
+    mkdir -p "$w/scripts"
+    printf '#!/bin/sh\n# --changed)\nprintf "%%s|%%s\\n" "$*" "$(printf "%%s" "${MANIFEST_CLI_TEST_CHANGED_PATHS-}" | tr "\\n" " ")" >> "%s/gate.log"\nexit 0\n' \
+        "$SCRATCH" > "$w/scripts/run-tests.sh"
+    chmod +x "$w/scripts/run-tests.sh"
+    printf '.manifest-cli/\n' > "$w/.gitignore"
+    # No placeholder for R3 to refuse: these re-runs have to finish.
+    printf '# Guide\n\nBuilt against 1.2.3.\n' > "$w/docs/GUIDE.md"
+    git -C "$w" add -A
+    git -C "$w" commit -qm "test: add a runner"
+    export MANIFEST_CLI_RELEASE_GATE=local-tests MANIFEST_CLI_RELEASE_GATE_JOBS=1
+    unset MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN
+}
+gate_run() { sed -n "${1}p" "$SCRATCH/gate.log"; }
+
+@test "the re-run after a pause tests only what changed since the full pass, and names it (§144(c))" {
+    write_gated_repo
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    [ "$(gate_run 1)" = "--tier full --jobs 1 --no-cache|" ]
+
+    write_driver_changelog
+    # A commit and an untracked file made during the pause were never tested.
+    echo "two" > "$SCRATCH/work/late.txt"
+    git -C "$SCRATCH/work" add late.txt
+    git -C "$SCRATCH/work" commit -qm "feat: landed during the pause" -- late.txt
+    echo "three" > "$SCRATCH/work/untracked.txt"
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Release gate: resuming a paused release"* ]]
+    [[ "$(gate_run 2)" == "--tier full --jobs 1 --no-cache --changed|"* ]]
+    local paths; paths=" $(gate_run 2 | cut -d'|' -f2) "
+    [[ "$paths" == *" CHANGELOG.md "* ]]
+    [[ "$paths" == *" VERSION "* ]]
+    [[ "$paths" == *" late.txt "* ]]
+    [[ "$paths" == *" untracked.txt "* ]]
+    # Tested in full before the pause, unchanged since.
+    [[ "$paths" != *" src.txt "* ]]
+    [[ "$paths" != *" scripts/run-tests.sh "* ]]
+}
+
+@test "commits the paused run pulled in after its gate are tested by the re-run (§144(c))" {
+    write_gated_repo
+    # Someone else pushed; the paused run brings it in after its gate passed.
+    # Both sides have commits, and a plain pull merges only when told to.
+    git -C "$SCRATCH/work" config pull.rebase false
+    git -C "$SCRATCH/work" push -q origin main
+    git clone -q -b main "$SCRATCH/origin.git" "$SCRATCH/other"
+    echo "remote" > "$SCRATCH/other/remote.txt"
+    git -C "$SCRATCH/other" add remote.txt
+    git -C "$SCRATCH/other" -c user.email=o@example.com -c user.name=O commit -qm "feat: from elsewhere"
+    git -C "$SCRATCH/other" push -q origin main
+
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    [ -f "$SCRATCH/work/remote.txt" ]
+    write_driver_changelog
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [[ " $(gate_run 2 | cut -d'|' -f2) " == *" remote.txt "* ]]
+}
+
+@test "CONTROL: the re-run runs in full with the grace period off, or when the pass is too old (§144(c))" {
+    write_gated_repo
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    # Each re-run is stopped by R5, so the pause stays pending for the next.
+    MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN=off MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    [ "$(gate_run 2)" = "--tier full --jobs 1 --no-cache|" ]
+
+    local state="$SCRATCH/work/.git/manifest-ship/handoff/state"
+    grep -q '^gate_pass=[0-9]' "$state"
+    sed -i.bak 's/^gate_pass=[0-9]*/gate_pass=1000/' "$state"
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    [ "$(gate_run 3)" = "--tier full --jobs 1 --no-cache|" ]
+}
+
+@test "a pause whose gate ran no tests earns no narrowed re-run (§144(c))" {
+    write_gated_repo
+    # A full-pass record left by an earlier run must not be taken for this one's.
+    mkdir -p "$SCRATCH/work/.manifest-cli"
+    printf '%s %s %s full\n' "$(date -u +%s)" "$(git -C "$SCRATCH/work" rev-parse HEAD)" "$(uname -s)" \
+        > "$SCRATCH/work/.manifest-cli/release-gate-full-pass"
+    MANIFEST_CLI_RELEASE_GATE=none MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ]
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$(gate_run 1)" = "--tier full --jobs 1 --no-cache|" ]
+}
+
+@test "a release finished by a narrowed re-run starts no grace period (§144(c), §136)" {
+    write_gated_repo
+    export MANIFEST_CLI_GITHUB_RELEASE_ENABLED=false
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch -y
+    [ "$status" -eq 4 ]
+    write_driver_changelog
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch -y
+    git -C "$SCRATCH/work" rev-parse -q --verify v1.2.4
+    [[ "$(gate_run 2)" == *" --changed|"* ]]
+    [ "$(awk '{print NF}' "$SCRATCH/work/.manifest-cli/release-gate-full-pass")" = "4" ]
+}
+
 @test "a pending handoff refuses a re-run with a different increment" {
     write_repo
     MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y

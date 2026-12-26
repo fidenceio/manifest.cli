@@ -264,6 +264,14 @@ _manifest_handoff_state_get() {
     return 0
 }
 
+# Echo the full gate pass the paused run made, "<epoch> <sha> <os> <tier>", or
+# nothing when its gate did not run the full suite.
+manifest_handoff_gate_pass() {
+    local dir
+    dir="$(manifest_handoff_state_dir "${1:-${MANIFEST_CLI_PROJECT_ROOT:-$PWD}}")" || return 0
+    _manifest_handoff_state_get "$dir/state" gate_pass
+}
+
 # Remove the pause state once the release commit has landed.
 manifest_handoff_clear() {
     local project_root="${1:-${MANIFEST_CLI_PROJECT_ROOT:-$PWD}}"
@@ -326,7 +334,7 @@ manifest_handoff_stale_scan() {
 #   $1 version  $2 previous_version  $3 timestamp  $4 increment  $5 local_only
 manifest_handoff_pause() {
     local version="$1" previous_version="$2" timestamp="$3"
-    local increment="$4" local_only="$5"
+    local increment="$4" local_only="$5" gate_pass="${6:-}"
     local project_root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
     local dir brief state release_date range tag driver=""
 
@@ -375,6 +383,8 @@ manifest_handoff_pause() {
             _reason="sweep"
         fi
         printf 'reason=%s\n' "$_reason"
+        # The full gate pass behind this pause, for the re-run's gate (§144(c)).
+        [[ -z "$gate_pass" ]] || printf 'gate_pass=%s\n' "$gate_pass"
     } > "$state" || return 1
 
     # Snapshot the skeleton section so the re-run can tell "written" from

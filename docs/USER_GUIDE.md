@@ -242,6 +242,11 @@ included, and still runs the full suite for anything it cannot place. A narrowed
 release does not start a new window, so the release after it runs in full. A
 `release.gate_command` is never narrowed.
 
+The same setting covers a release that paused for its release notes. When you run the
+command again inside the window, and the gate ran the full suite before the pause, the
+gate tests only what changed since that run: your notes, the files Manifest wrote, and
+anything you committed or added in between.
+
 **How many tests run at once.** `release.gate_jobs` (default `auto`) sets the `--jobs`
 number an auto-detected `scripts/run-tests.sh` receives. `auto` is one job per CPU when
 GNU parallel is installed (`brew install parallel`, or `apt-get` / `apk add parallel`),

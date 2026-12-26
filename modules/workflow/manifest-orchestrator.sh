@@ -763,6 +763,12 @@ _manifest_release_gate_test_command() {
             _MANIFEST_CLI_GATE_GRACE_ACTIVE=1
             _MANIFEST_CLI_GATE_GRACE_PATHS="$_grace_paths"
             echo "⏱️  Release gate: grace period — the last ship's full gate passed within ${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}; testing only what changed since it ($(printf '%s\n' "$_grace_paths" | grep -c .) path(s)). Set release.gate_grace_within: off to always run the full suite."
+        elif grep -qF -- '--changed)' "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}/scripts/run-tests.sh" 2>/dev/null \
+           && _grace_paths="$(_manifest_gate_resume_changed_paths "$tier")"; then
+            MANIFEST_CLI_RELEASE_GATE_ARGV+=(--changed)
+            _MANIFEST_CLI_GATE_GRACE_ACTIVE=1
+            _MANIFEST_CLI_GATE_GRACE_PATHS="$_grace_paths"
+            echo "⏱️  Release gate: resuming a paused release — its full gate passed within ${MANIFEST_CLI_RELEASE_GATE_GRACE_WITHIN:-60m}; testing only what changed since it ($(printf '%s\n' "$_grace_paths" | grep -c .) path(s)). Set release.gate_grace_within: off to always run the full suite."
         fi
         return 0
     fi
@@ -775,6 +781,14 @@ _manifest_release_gate_test_command() {
 # restarts the window).
 _MANIFEST_CLI_GATE_GRACE_ACTIVE=0
 _MANIFEST_CLI_GATE_GRACE_PATHS=""
+
+# "<epoch> <os> <tier>" when THIS run's gate passed the full suite, else empty.
+# The record file cannot say so: an earlier run may have left it.
+_MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN=""
+
+# "<epoch> <sha> <os> <tier>" of the full pass a paused release made before its
+# documentation handoff; set by the ship only while it resumes that handoff.
+_MANIFEST_CLI_GATE_RESUME_PASS=""
 
 # The record of the last FULL gate pass: "<epoch> <sha> <os> <tier> [<tag>]",
 # the tag added once that ship has tagged its release. Separate
@@ -798,6 +812,48 @@ _manifest_gate_grace_seconds() {
     echo 0
 }
 
+# True when a full pass made at $1 on system $2 at tier $3 still counts for a
+# gate at tier $4: same system, same tier, inside the grace window.
+_manifest_gate_pass_in_window() {
+    local epoch="$1" os="$2" pass_tier="$3" tier="$4" window now elapsed
+    window="$(_manifest_gate_grace_seconds)"
+    [[ "$window" =~ ^[0-9]+$ && "$window" -gt 0 ]] || return 1
+    [[ "$epoch" =~ ^[0-9]+$ ]] || return 1
+    [[ "$os" == "$(uname -s 2>/dev/null)" && "$pass_tier" == "$tier" ]] || return 1
+    now="$(_manifest_gate_now_epoch)"
+    [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    elapsed=$((now - epoch))
+    [[ "$elapsed" -ge 0 && "$elapsed" -le "$window" ]]
+}
+
+# Every path that differs between commit or tag $1 and the working tree, plus
+# untracked files. Non-zero when git cannot say.
+_manifest_gate_paths_since() {
+    local ref="$1" root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
+    {
+        # --no-renames: a move out of modules/core/ must list the old path too.
+        git -C "$root" diff --name-only --no-renames "$ref" 2>/dev/null || return 1
+        git -C "$root" ls-files --others --exclude-standard 2>/dev/null
+    } | awk 'NF && $0 !~ /^\.manifest-cli\//' | sort -u
+    # .manifest-cli/ is Manifest's own state (the pass record among it), not work.
+    return "${PIPESTATUS[0]}"
+}
+
+# The same narrowing for a release resumed after its documentation handoff
+# (§144(c)). That release has no tag yet, so the grace period below cannot see
+# its pass; the handoff's own state carries it instead. The commit is the one the
+# gate tested, before the remote sync, so anything pulled in or committed since
+# is in the list.
+_manifest_gate_resume_changed_paths() {
+    local tier="${1:-full}" epoch sha os pass_tier
+    [[ "$tier" == "full" && -n "${_MANIFEST_CLI_GATE_RESUME_PASS:-}" ]] || return 1
+    read -r epoch sha os pass_tier <<<"$_MANIFEST_CLI_GATE_RESUME_PASS" || return 1
+    [[ "$sha" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+    _manifest_gate_pass_in_window "$epoch" "$os" "$pass_tier" "$tier" || return 1
+    git -C "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}" merge-base --is-ancestor "$sha" HEAD 2>/dev/null || return 1
+    _manifest_gate_paths_since "$sha"
+}
+
 # Prints the paths changed since the last ship when the grace period applies,
 # and returns non-zero (run the full suite) otherwise. All of these must hold:
 # the gate is the full tier; the last FULL pass was recorded on this operating
@@ -810,31 +866,18 @@ _manifest_gate_grace_seconds() {
 _manifest_gate_grace_changed_paths() {
     local tier="${1:-full}"
     [[ "$tier" == "full" ]] || return 1
-    local window
-    window="$(_manifest_gate_grace_seconds)"
-    [[ "$window" =~ ^[0-9]+$ && "$window" -gt 0 ]] || return 1
-    local record root epoch sha os rec_tier rec_tag now elapsed tag
+    local record root epoch sha os rec_tier rec_tag tag
     record="$(_manifest_gate_full_pass_file)"
     [[ -f "$record" ]] || return 1
     read -r epoch sha os rec_tier rec_tag < "$record" 2>/dev/null || return 1
     [[ -n "$rec_tag" ]] || return 1
-    [[ "$epoch" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-    [[ "$os" == "$(uname -s 2>/dev/null)" && "$rec_tier" == "$tier" ]] || return 1
-    now="$(_manifest_gate_now_epoch)"
-    [[ "$now" =~ ^[0-9]+$ ]] || return 1
-    elapsed=$((now - epoch))
-    [[ "$elapsed" -ge 0 && "$elapsed" -le "$window" ]] || return 1
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+    _manifest_gate_pass_in_window "$epoch" "$os" "$rec_tier" "$tier" || return 1
     root="${MANIFEST_CLI_PROJECT_ROOT:-$PWD}"
     tag="$(git -C "$root" describe --tags --abbrev=0 HEAD 2>/dev/null)" || return 1
     [[ -n "$tag" && "$tag" == "$rec_tag" ]] || return 1
     git -C "$root" merge-base --is-ancestor "$sha" "$tag" 2>/dev/null || return 1
-    {
-        # --no-renames: a move out of modules/core/ must list the old path too.
-        git -C "$root" diff --name-only --no-renames "$tag" 2>/dev/null || return 1
-        git -C "$root" ls-files --others --exclude-standard 2>/dev/null
-    } | awk 'NF && $0 !~ /^\.manifest-cli\//' | sort -u
-    # .manifest-cli/ is Manifest's own state (this record among it), not work.
-    return "${PIPESTATUS[0]}"
+    _manifest_gate_paths_since "$tag"
 }
 
 # Record a full gate pass for the grace period. Only the auto-detected suite at
@@ -843,11 +886,14 @@ _manifest_gate_grace_changed_paths() {
 _manifest_gate_record_full_pass() {
     [[ -z "${MANIFEST_CLI_RELEASE_GATE_COMMAND//[[:space:]]/}" ]] || return 0
     [[ "${_MANIFEST_CLI_GATE_GRACE_ACTIVE:-0}" == "1" ]] && return 0
-    local tier="${1:-}" record sha
+    local tier="${1:-}" record sha epoch os
+    epoch="$(_manifest_gate_now_epoch)"
+    os="$(uname -s 2>/dev/null)"
+    _MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN="$epoch $os $tier"
     record="$(_manifest_gate_full_pass_file)"
     sha="$(git -C "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}" rev-parse HEAD 2>/dev/null)" || return 0
     mkdir -p "${record%/*}" 2>/dev/null || return 0
-    printf '%s %s %s %s\n' "$(_manifest_gate_now_epoch)" "$sha" "$(uname -s 2>/dev/null)" "$tier" > "$record" 2>/dev/null || true
+    printf '%s %s %s %s\n' "$epoch" "$sha" "$os" "$tier" > "$record" 2>/dev/null || true
 }
 
 # Stamp the release tag onto a full-pass record this ship wrote (four fields).
@@ -2674,6 +2720,14 @@ manifest_ship_workflow() {
     # operator's own work from anything that landed mid-run.
     manifest_record_pending_snapshot
 
+    # A resumed documentation handoff hands its own full pass to the gate, which
+    # then tests only what changed since (§144(c)).
+    _MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN=""
+    _MANIFEST_CLI_GATE_RESUME_PASS=""
+    if [ "$handoff_pending" = "true" ]; then
+        _MANIFEST_CLI_GATE_RESUME_PASS="$(manifest_handoff_gate_pass "$MANIFEST_CLI_PROJECT_ROOT")"
+    fi
+
     # Release gate (pre-bump): run the project's tests BEFORE auto-committing,
     # syncing the remote, or any version mutation, so a failing gate leaves the
     # repo genuinely untouched. Also emits the bypass notice for `none`.
@@ -2731,6 +2785,16 @@ manifest_ship_workflow() {
     # And no held-out set inherited from an outer process can speak for this
     # ship's completion check; the release commit below records its own.
     unset MANIFEST_CLI_GIT_RELEASE_HELD_OUT
+
+    # The commit the gate's full pass stands for: after the auto-commit, which
+    # commits the tree that was tested, and before the sync, which can bring in
+    # commits that were not. A pause below records it.
+    local _ho_gate_pass="" _gp_epoch _gp_os _gp_tier _gp_sha
+    if [ -n "$_MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN" ] \
+        && _gp_sha="$(git rev-parse HEAD 2>/dev/null)"; then
+        read -r _gp_epoch _gp_os _gp_tier <<<"$_MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN"
+        _ho_gate_pass="$_gp_epoch $_gp_sha $_gp_os $_gp_tier"
+    fi
 
     # Sync with remote. Skipped when resuming an interrupted ship: the
     # pre-interrupt run already synced before bumping, and pulling now would run
@@ -2840,7 +2904,7 @@ manifest_ship_workflow() {
         local _ho_local="true"
         [ "$publish_release" = "true" ] && _ho_local="false"
         if ! _manifest_ship_step "doc_handoff" manifest_handoff_pause \
-                "$new_version" "$_ho_previous_version" "$timestamp" "$increment_type" "$_ho_local"; then
+                "$new_version" "$_ho_previous_version" "$timestamp" "$increment_type" "$_ho_local" "$_ho_gate_pass"; then
             log_error "Documentation handoff could not be prepared; aborting before the release commit."
             emit_ship_failure_report "doc_handoff" "$workflow_start_sha" "$new_version" "$workflow_tag_name" "$workflow_push_status" "$workflow_homebrew_status"
             return 1
@@ -2910,7 +2974,11 @@ manifest_ship_workflow() {
             emit_ship_failure_report "create_tag" "$workflow_start_sha" "$new_version" "$workflow_tag_name" "$workflow_push_status" "$workflow_homebrew_status"
             return 1
         fi
-        _manifest_gate_record_full_pass_tag "$workflow_tag_name"
+        # Only a release whose own gate ran in full starts a grace period. A
+        # narrowed run, or one with no gate, may find an earlier run's record.
+        if [ -n "$_MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN" ]; then
+            _manifest_gate_record_full_pass_tag "$workflow_tag_name"
+        fi
         echo ""
 
         # Push changes

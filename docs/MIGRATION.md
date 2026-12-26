@@ -12,7 +12,23 @@ This guide is for two kinds of reader.
 
 **Manifest shows you the plan and changes nothing until you explicitly say go.**
 
-## A ship ignores CI runs for pull requests — the newest change; its release is the first CHANGELOG entry that mentions `ignores CI runs for pull requests`
+## A release that paused for its notes does not run every test twice — the newest change; its release is the first CHANGELOG entry that mentions `tests only what changed since the pause`
+
+- *What changed.* A ship that pauses for its release notes had already run the full test
+  suite, and running the command again ran all of it a second time. The second run now
+  tests only what changed since the first: the notes, the files Manifest wrote, and
+  anything you committed or added during the pause. It applies when the first run passed
+  within `release.gate_grace_within` (default `60m`) on the same operating system.
+  Anything the change map cannot place still runs the full suite.
+- *Also changed.* A release starts a grace period only when its own gate ran the full
+  suite. Before, a release shipped with `release.gate: none` could pick up the record of
+  an earlier full run that was never released.
+- *Who is affected.* Only projects whose auto-detected `scripts/run-tests.sh` implements
+  `--changed`. The runner `manifest init` writes does not, so those projects run in full
+  both times, as before.
+- *What to do.* Nothing. Set `release.gate_grace_within: off` to always run everything.
+
+## A ship ignores CI runs for pull requests — its release is the first CHANGELOG entry that mentions `ignores CI runs for pull requests`
 
 - *What changed.* Before a publishing release, `manifest ship` looks up the latest
   completed run of the `tests` workflow on the default branch. GitHub finds those runs by
