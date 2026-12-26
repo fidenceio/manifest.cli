@@ -1,5 +1,18 @@
 # Changelog
 
+## [70.2.0] - 2026-12-26
+
+**Release Type:** Minor
+
+### Changes
+
+- feat(ship): the re-run of a paused release tests only what changed since the pause (§144(c))
+- feat(gate): this repository's release gate runs the Linux suite beside the macOS one (§91)
+- fix(install): a hook that cannot be backed up no longer fails a finished install
+- fix(changelog): a conventional commit subject keeps its lowercase type (§82(b1))
+- fix(ship): work that lands while a paused release's tests run is tested by the re-run (§144(c))
+
+
 ## [70.1.4] - 2026-12-26
 
 **Release Type:** Patch
@@ -126,13 +139,3 @@
 - Feat!: one archive root in zArchive/docs, and release notes drafted from the diff that pause a sweep for confirmation (§142, §143)
 - Docs(tracker): retire §136, §142 and §143 into the release that follows, and file §144 for what that release left open
 - Fix(archive): nothing moves out of the project through a symlinked or climbing archive root (§3)
-
-
-## [68.0.1] - 2026-12-11
-
-**Release Type:** Patch
-
-### Changes
-
-- Fix(tests): give every test a home of its own, so the suite never writes to the home folder of whoever runs it
-- Docs(tracker): record the test suite's writes to the runner's home as fixed, and file §142, one archive root with a built-in move from docs/zArchive
