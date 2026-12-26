@@ -179,6 +179,10 @@ it. To propose a change:
 4. Open a pull request. Describe why the change is needed, what users will notice, and
    how you verified it. CI (tests, shellcheck and gitleaks) must pass.
 
+`manifest ship` in this repository runs the suite twice at once, on the host and in the
+Linux container, and both must pass. It needs Docker running, and stops at once if Docker
+does not answer.
+
 Do not bump `VERSION`, edit `CHANGELOG.md` or create tags in a pull request.
 `manifest ship` cuts releases. It handles the version, the changelog, the docs, the
 tags and the GitHub Release as one operation.

@@ -986,6 +986,9 @@ _manifest_release_gate_exec() {
     #
     # In the grace period (§136) the changed paths go to --changed through the
     # variable it reads; nothing else of the caller's environment passes.
+    #
+    # MANIFEST_CLI_RELEASE_GATE_RUN tells the runner that a release is waiting on
+    # it, so a project can check more here than in an everyday run (§91).
     local -a _grace_env=()
     if [[ "${_MANIFEST_CLI_GATE_GRACE_ACTIVE:-0}" == "1" ]]; then
         _grace_env=(MANIFEST_CLI_TEST_CHANGED_PATHS="${_MANIFEST_CLI_GATE_GRACE_PATHS-}")
@@ -1004,6 +1007,7 @@ _manifest_release_gate_exec() {
         LC_CTYPE="${LC_CTYPE-}" \
         TZ="${TZ-}" \
         MANIFEST_CLI_RELEASE_GATE_HOST_WRITES="${MANIFEST_CLI_RELEASE_GATE_HOST_WRITES-}" \
+        MANIFEST_CLI_RELEASE_GATE_RUN=1 \
         bash -c 'cd "$1" || exit 1; shift; exec "$@"' _ "$gate_root" "$@" </dev/null
 }
 

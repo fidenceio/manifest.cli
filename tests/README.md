@@ -60,6 +60,13 @@ To run one test file, name it:
 tools. It is not the default way to work in this repository. Use it only in a
 controlled environment.
 
+## Release Gate
+
+When `manifest ship` runs this repository's gate, `scripts/run-tests.sh` hands over to
+`scripts/run-release-gate.sh`. That runs the host suite and the container suite at the
+same time, and both must pass. The container's output goes to
+`.test-cache/release-gate-linux.log`.
+
 ## Safety contracts and line coverage
 
 A *safety contract* is a critical safety behavior that the suite must prove. The

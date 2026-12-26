@@ -75,9 +75,18 @@ fi
 # container; the host's git config is untouched. Test dependencies are baked
 # into tests/containers/run-tests.Dockerfile and keyed by Dockerfile hash, so
 # repeated local and CI runs do not pay apk install cost on every invocation.
+#
+# The release gate runs this beside the host suite, on the same checkout: it
+# names the container so it can stop it, and mounts the checkout read-only so
+# neither suite can disturb the other.
+NAME_ARGS=""
+[[ -z "${MANIFEST_CLI_TEST_CONTAINER_NAME:-}" ]] || NAME_ARGS="--name $MANIFEST_CLI_TEST_CONTAINER_NAME"
+MOUNT_MODE=""
+[[ "${MANIFEST_CLI_TEST_CONTAINER_READONLY:-}" != "1" ]] || MOUNT_MODE=":ro"
 docker run --rm \
+    $NAME_ARGS \
     $ENV_ARGS \
-    -v "$REPO_ROOT:/work" \
+    -v "$REPO_ROOT:/work$MOUNT_MODE" \
     -w /work \
     "$IMAGE_TAG" \
     bash scripts/run-tests.sh "$@"

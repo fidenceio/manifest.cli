@@ -7,6 +7,12 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTS_DIR="$REPO_ROOT/tests"
+
+# A release gate run also needs the Linux suite (§91). Manifest sets this
+# variable for the gate it starts; every other run stays on this host alone.
+if [ -n "${MANIFEST_CLI_RELEASE_GATE_RUN:-}" ] && [ -f "$REPO_ROOT/scripts/run-release-gate.sh" ]; then
+    exec bash "$REPO_ROOT/scripts/run-release-gate.sh" "$@"
+fi
 # shellcheck disable=SC1091
 source "$REPO_ROOT/modules/core/manifest-requirements.sh"
 
