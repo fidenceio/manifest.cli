@@ -237,6 +237,7 @@ analyze_changes() {
     log_info "Analyzing code changes for version $version..."
 
     local bullets=()
+    local conventional='^[a-z]+(\([^()]*\))?!?:[[:space:]]'
 
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
@@ -252,13 +253,13 @@ analyze_changes() {
         change="${change%.}"
 
         # Capitalize a lowercase ASCII first letter so subjects coming from
-        # `git log` in lowercase still render consistently.
+        # `git log` in lowercase still render consistently. A conventional
+        # subject (`fix(ship): …`, `docs: …`, `feat!: …`) keeps its type as
+        # written (TRACKER §82).
         local first="${change:0:1}"
-        case "$first" in
-            [a-z])
-                change="$(printf '%s' "$first" | tr '[:lower:]' '[:upper:]')${change:1}"
-                ;;
-        esac
+        if [[ "$first" == [a-z] && ! "$change" =~ $conventional ]]; then
+            change="$(printf '%s' "$first" | tr '[:lower:]' '[:upper:]')${change:1}"
+        fi
 
         bullets+=("- $change")
     done < "$changes_file"

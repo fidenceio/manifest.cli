@@ -65,6 +65,27 @@ EOF
     grep -qx '^- Fix another thing$' "$changes"
 }
 
+@test "analyze_changes: a conventional subject keeps its lowercase type (§82(b1))" {
+    changes="$SCRATCH/changes.md"
+    cat > "$changes" <<'IN'
+- fix(ship): one thing
+- docs: two things
+- feat(gate)!: three things
+- feat!: four things
+- note the colon: five things
+IN
+
+    run analyze_changes "99.2.1" "$changes"
+
+    [ "$status" -eq 0 ]
+    grep -qxF -- '- fix(ship): one thing' "$changes"
+    grep -qxF -- '- docs: two things' "$changes"
+    grep -qxF -- '- feat(gate)!: three things' "$changes"
+    grep -qxF -- '- feat!: four things' "$changes"
+    # Control: a colon later in a sentence is not a type.
+    grep -qxF -- '- Note the colon: five things' "$changes"
+}
+
 @test "analyze_changes: heading and comment lines from raw input are dropped" {
     changes="$SCRATCH/changes.md"
     cat > "$changes" <<'EOF'
