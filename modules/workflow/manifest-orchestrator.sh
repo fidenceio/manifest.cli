@@ -786,6 +786,9 @@ _MANIFEST_CLI_GATE_GRACE_PATHS=""
 # The record file cannot say so: an earlier run may have left it.
 _MANIFEST_CLI_GATE_FULL_PASS_THIS_RUN=""
 
+# The tree the running gate started on; see _manifest_gate_tree_id.
+_MANIFEST_CLI_GATE_TREE_BEFORE=""
+
 # "<epoch> <sha> <os> <tier>" of the full pass a paused release made before its
 # documentation handoff; set by the ship only while it resumes that handoff.
 _MANIFEST_CLI_GATE_RESUME_PASS=""
@@ -880,12 +883,38 @@ _manifest_gate_grace_changed_paths() {
     _manifest_gate_paths_since "$tag"
 }
 
+# "<commit> <tree>" for what is on disk now: HEAD, and one git tree of every file
+# that is not ignored, committed or not. Built in a scratch index, so the real
+# one is untouched. Non-zero when git cannot say.
+_manifest_gate_tree_id() (
+    cd "${MANIFEST_CLI_PROJECT_ROOT:-$PWD}" 2>/dev/null || exit 1
+    head="$(git rev-parse HEAD 2>/dev/null)" || exit 1
+    index="$(git rev-parse --git-path index 2>/dev/null)" || exit 1
+    scratch="$(manifest_make_scratch_path gate-tree 2>/dev/null)" && [ -d "$scratch" ] || exit 1
+    GIT_INDEX_FILE="$scratch/index.$BASHPID"
+    export GIT_INDEX_FILE
+    trap 'rm -f "$GIT_INDEX_FILE"' EXIT
+    [ ! -f "$index" ] || cp "$index" "$GIT_INDEX_FILE" 2>/dev/null || exit 1
+    # .manifest-cli/ is Manifest's own state, written during a ship.
+    git add -A . >/dev/null 2>&1 || exit 1
+    git rm -r -q --cached --ignore-unmatch .manifest-cli >/dev/null 2>&1 || exit 1
+    tree="$(git write-tree 2>/dev/null)" || exit 1
+    printf '%s %s\n' "$head" "$tree"
+)
+
 # Record a full gate pass for the grace period. Only the auto-detected suite at
 # its own selection counts: a configured gate_command ran something Manifest
 # cannot vouch for, and a narrowed (grace) pass must not restart the window.
 _manifest_gate_record_full_pass() {
     [[ -z "${MANIFEST_CLI_RELEASE_GATE_COMMAND//[[:space:]]/}" ]] || return 0
     [[ "${_MANIFEST_CLI_GATE_GRACE_ACTIVE:-0}" == "1" ]] && return 0
+    # Work that landed while the tests ran was not tested, so the pass stands for
+    # nothing a later gate may narrow against (§144(c)).
+    if [[ -z "$_MANIFEST_CLI_GATE_TREE_BEFORE" \
+          || "$(_manifest_gate_tree_id)" != "$_MANIFEST_CLI_GATE_TREE_BEFORE" ]]; then
+        echo "ℹ️  Files changed while the tests ran, so the next gate runs the full suite."
+        return 0
+    fi
     local tier="${1:-}" record sha epoch os
     epoch="$(_manifest_gate_now_epoch)"
     os="$(uname -s 2>/dev/null)"
@@ -1315,6 +1344,7 @@ manifest_release_gate_run() {
                         gate_origin="config: ${gate_layer:-env} layer"
                     fi
                     echo "🧪 Release gate: running tests before release (${cmd_display}) [${gate_origin}]..."
+                    _MANIFEST_CLI_GATE_TREE_BEFORE="$(_manifest_gate_tree_id)" || _MANIFEST_CLI_GATE_TREE_BEFORE=""
                     if ( _manifest_release_gate_exec "$gate_root" "${MANIFEST_CLI_RELEASE_GATE_ARGV[@]}" ); then
                         echo "✅ Release gate: tests passed."
                         # §44(4): a REPO-supplied gate reports distinguishably.

@@ -237,7 +237,7 @@ analyze_changes() {
     log_info "Analyzing code changes for version $version..."
 
     local bullets=()
-    local conventional='^[a-z]+(\([^()]*\))?!?:[[:space:]]'
+    local conventional='^[a-z][a-z0-9-]*(\(.*\))?!?:[[:space:]]'
 
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue

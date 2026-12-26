@@ -28,6 +28,16 @@ This guide is for two kinds of reader.
   both times, as before.
 - *What to do.* Nothing. Set `release.gate_grace_within: off` to always run everything.
 
+## Release notes keep a conventional commit subject as written — its release is the first CHANGELOG entry that mentions `a conventional commit subject keeps its lowercase type`
+
+- *What changed.* The changelog and the GitHub Release body used to capitalise the first
+  letter of every commit subject, so `fix(ship): …` was published as `Fix(ship): …`. A
+  subject that opens with a lowercase type and a colon (`docs: …`, `fix(ship): …`,
+  `feat!: …`) is now published as written. Any other subject is still capitalised.
+- *Who is affected.* Anyone whose tooling reads the changelog or Release bodies and matches
+  the capitalised form.
+- *What to do.* Make such a match ignore case. Entries already published are not rewritten.
+
 ## A ship ignores CI runs for pull requests — its release is the first CHANGELOG entry that mentions `ignores CI runs for pull requests`
 
 - *What changed.* Before a publishing release, `manifest ship` looks up the latest

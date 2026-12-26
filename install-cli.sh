@@ -1531,7 +1531,7 @@ install_git_hooks() {
         || ! chmod "$hook_mode" "$hook_stage" \
         || ! chmod +x "$hook_stage" \
         || ! mv -f "$hook_stage" "$PRE_COMMIT_TARGET"; then
-        rm -f "$hook_stage"
+        rm -f "$hook_stage" 2>/dev/null || true
         print_warning "⚠️  Git hooks installation failed: $PRE_COMMIT_TARGET was left as it was"
         echo
         return 0

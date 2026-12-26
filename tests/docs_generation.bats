@@ -72,6 +72,8 @@ EOF
 - docs: two things
 - feat(gate)!: three things
 - feat!: four things
+- fix(§144(c)): six things
+- build-deps: seven things
 - note the colon: five things
 IN
 
@@ -82,6 +84,8 @@ IN
     grep -qxF -- '- docs: two things' "$changes"
     grep -qxF -- '- feat(gate)!: three things' "$changes"
     grep -qxF -- '- feat!: four things' "$changes"
+    grep -qxF -- '- fix(§144(c)): six things' "$changes"
+    grep -qxF -- '- build-deps: seven things' "$changes"
     # Control: a colon later in a sentence is not a type.
     grep -qxF -- '- Note the colon: five things' "$changes"
 }

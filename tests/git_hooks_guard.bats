@@ -598,6 +598,18 @@ _perm_bits() { ls -ld "$1" | cut -c1-10; }
     grep -q "could not be backed up" <<<"$output"
     refute grep -q "installed successfully" <<<"$output"
     [ "$(cksum < .git/hooks/pre-commit)" = "$sum_before" ]
+
+    # The same when the folder stops taking writes after the backup.
+    INSTALLER="$TEST_REPO_ROOT/install-cli.sh" run bash -c '
+        mv() { return 1; }
+        rm() { return 1; }
+        source "$INSTALLER"
+        install_git_hooks
+        echo "the installer went on"
+    '
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    grep -qxF "the installer went on" <<<"$output"
+    [ "$(cksum < .git/hooks/pre-commit)" = "$sum_before" ]
 }
 
 @test "installer still installs into a core.hooksPath folder that links inside the repository" {

@@ -363,6 +363,34 @@ gate_run() { sed -n "${1}p" "$SCRATCH/gate.log"; }
     [[ " $(gate_run 2 | cut -d'|' -f2) " == *" remote.txt "* ]]
 }
 
+# A pass recorded against the commit found AFTER the gate made a commit or an
+# edit that landed while the tests ran count as tested. $1 runs in the first gate.
+_rerun_after_work_during_gate() {
+    write_gated_repo
+    local w="$SCRATCH/work"
+    sed '$d' "$w/scripts/run-tests.sh" > "$SCRATCH/runner"
+    printf '[ -e "%s/landed" ] || { touch "%s/landed"; %s; }\nexit 0\n' "$SCRATCH" "$SCRATCH" "$1" >> "$SCRATCH/runner"
+    cat "$SCRATCH/runner" > "$w/scripts/run-tests.sh"
+    echo "one" > "$w/late.txt"
+    git -C "$w" add -A
+    git -C "$w" commit -qm "test: a runner beside which work lands"
+
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$status" -eq 4 ] || { echo "$output"; return 1; }
+    [ -e "$SCRATCH/landed" ]
+    write_driver_changelog
+    MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
+    [ "$(gate_run 2)" = "--tier full --jobs 1 --no-cache|" ] || { gate_run 2; return 1; }
+}
+
+@test "a commit made while the paused run's gate is running gets a full re-run (§144(c))" {
+    _rerun_after_work_during_gate 'echo two >> late.txt; git add late.txt; git -c user.email=o@example.com -c user.name=O commit -qm late -- late.txt'
+}
+
+@test "an edit made while the paused run's gate is running gets a full re-run (§144(c))" {
+    _rerun_after_work_during_gate 'echo two >> late.txt'
+}
+
 @test "CONTROL: the re-run runs in full with the grace period off, or when the pass is too old (§144(c))" {
     write_gated_repo
     MANIFEST_CLI_DOCS_HANDOFF=always run_manifest ship repo patch --local -y
