@@ -1,5 +1,17 @@
 # Changelog
 
+## [70.1.4] - 2026-12-26
+
+**Release Type:** Patch
+
+### Changes
+
+- Fix(ship): the pre-flight says CI green only for the commit at the branch head. It said so for the latest passing run, however old the commit that run had tested. A passing run on any other commit is now reported as unverified, with how far behind it is when that is known, and the release goes on. A failed run still stops the release, whichever commit it tested (§111(b))
+- Fix(ship): the CI pre-flight ignores CI runs for pull requests. GitHub finds runs by branch name, so on a public repository a failed run from a stranger's fork could stop your release, and a passing one could hide a failure on your own branch. Runs started by a push, a schedule or by hand still count, however many pull-request runs are newer (§111(d))
+- Docs: the migration guide and the transaction map describe both changes
+- Docs(tracker): §111(c), the same mistake on the Homebrew bottle path, is reproduced and still open
+
+
 ## [70.1.3] - 2026-12-24
 
 **Release Type:** Patch
@@ -124,14 +136,3 @@
 
 - Fix(tests): give every test a home of its own, so the suite never writes to the home folder of whoever runs it
 - Docs(tracker): record the test suite's writes to the runner's home as fixed, and file §142, one archive root with a built-in move from docs/zArchive
-
-
-## [68.0.0] - 2026-12-11
-
-**Release Type:** Major
-
-### Changes
-
-- Fix(uninstall)!: remove only the runtime from ~/.manifest-cli and keep user state unless uninstall --purge; refuse paths git tracks
-- Docs: say uninstall keeps your configuration and state, and what uninstall --purge removes
-- Docs(tracker): record §3 (vii) and part of (v) fixed, and the uninstall leads found in review
