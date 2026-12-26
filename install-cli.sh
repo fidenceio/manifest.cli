@@ -1504,7 +1504,12 @@ install_git_hooks() {
         local BACKUP_FILE="$PRE_COMMIT_TARGET.backup.$(date +%Y%m%d_%H%M%S)"
         print_warning "⚠️  Existing pre-commit hook found"
         print_warning "   Creating backup: $BACKUP_FILE"
-        cp "$PRE_COMMIT_TARGET" "$BACKUP_FILE"
+        if ! cp "$PRE_COMMIT_TARGET" "$BACKUP_FILE"; then
+            rm -f "$BACKUP_FILE" 2>/dev/null || true
+            print_warning "⚠️  The existing hook could not be backed up, so it was left as it was"
+            echo
+            return 0
+        fi
     fi
 
     # Land the hook by a rename from a file staged beside the target. A `cp`

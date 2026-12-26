@@ -571,6 +571,35 @@ _perm_bits() { ls -ld "$1" | cut -c1-10; }
     [ -z "$(find .git/hooks -name 'pre-commit.??????*' ! -name 'pre-commit.backup.*' ! -name '*.sample')" ]
 }
 
+@test "installer finishes when Manifest's own hook cannot be backed up, and leaves that hook alone" {
+    # A hooks folder that cannot be written (a read-only checkout) made the
+    # backup's cp fail, and under the installer's `set -e` an install that was
+    # already complete exited 1. A child shell, because `run` on a function
+    # turns errexit off and would hide it; cp is stubbed because root, which
+    # the test container runs as, ignores file modes.
+    _mk_installable_repo hooks_backup_fails
+    mkdir -p .git/hooks
+    { cat .git-hooks/pre-commit; echo '# an earlier copy'; } > .git/hooks/pre-commit
+    chmod 755 .git/hooks/pre-commit
+    local sum_before
+    sum_before="$(cksum < .git/hooks/pre-commit)"
+
+    INSTALLER="$TEST_REPO_ROOT/install-cli.sh" run bash -c '
+        cp() {
+            case "${!#}" in *.backup.*) echo "cp: Read-only file system" >&2; return 1 ;; esac
+            command cp "$@"
+        }
+        source "$INSTALLER"
+        install_git_hooks
+        echo "the installer went on"
+    '
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    grep -qxF "the installer went on" <<<"$output"
+    grep -q "could not be backed up" <<<"$output"
+    refute grep -q "installed successfully" <<<"$output"
+    [ "$(cksum < .git/hooks/pre-commit)" = "$sum_before" ]
+}
+
 @test "installer still installs into a core.hooksPath folder that links inside the repository" {
     # Declared control for the real-path check: passes before and after the
     # fix, so the check cannot silently refuse every linked folder.
