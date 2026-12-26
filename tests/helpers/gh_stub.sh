@@ -20,7 +20,7 @@
 #                                     RUN_LIST hook is active (default 0)
 #   MANIFEST_CLI_GH_STUB_RUN_LIST_JSON - when SET, a JSON array of runs, newest
 #                                     first. `gh run list` applies --event,
-#                                     --limit and --jq to it as gh does, so a
+#                                     --limit, --json and --jq as gh does, so a
 #                                     test can check WHICH run a filter picks;
 #                                     the canned STDOUT hook cannot. Needs jq.
 #
@@ -39,18 +39,23 @@ fi
 
 if [[ "${1:-}" == "run" && "${2:-}" == "list" \
     && -n "${MANIFEST_CLI_GH_STUB_RUN_LIST_JSON+set}" ]]; then
-    event="" limit=20 filter="."
+    event="" limit=20 filter="." fields=""
     shift 2
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --event) event="$2"; shift ;;
             --limit) limit="$2"; shift ;;
             --jq) filter="$2"; shift ;;
+            --json) fields="$2"; shift ;;
         esac
         shift
     done
-    jq -c --arg event "$event" --argjson limit "$limit" \
-        '[.[] | select($event == "" or .event == $event)][:$limit]' \
+    # Only the requested fields come back, as from gh: a filter that reads a
+    # field the query forgot to ask for must see it missing.
+    jq -c --arg event "$event" --argjson limit "$limit" --arg fields "$fields" \
+        '[.[] | select($event == "" or .event == $event)][:$limit]
+            | ($fields | split(",")) as $f
+            | map(with_entries(select(.key as $k | $f | index($k))))' \
         <<<"$MANIFEST_CLI_GH_STUB_RUN_LIST_JSON" | jq -r "$filter"
     exit $?
 fi

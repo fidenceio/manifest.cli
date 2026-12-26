@@ -482,10 +482,11 @@ _manifest_ship_report_green_run() {
 # or hide a red one. So every pull_request* event is dropped. Scheduled and
 # manual runs stay: a red nightly is a verdict on the branch.
 #
-# The second query runs only when the first finds nothing, so that a page full of
-# pull-request runs cannot push the branch's own result out of view.
+# The per-event queries run only when the first finds nothing, so that a page full
+# of pull-request runs cannot push the branch's own result out of view. The newest
+# of the three wins; run ids only grow.
 _manifest_ship_latest_branch_run() {
-    local workflow="$1" branch="$2" row
+    local workflow="$1" branch="$2" row event candidate
     # TSV via --jq keeps parsing free of a jq dependency.
     local filter='[.[] | select((.event // "") | startswith("pull_request") | not)] | if length == 0 then empty else "\(.[0].databaseId)\t\(.[0].conclusion // "")\t\(.[0].url // "")\t\(.[0].headSha // "")" end'
     local query=(gh run list --workflow "$workflow" --branch "$branch" --status completed
@@ -493,7 +494,13 @@ _manifest_ship_latest_branch_run() {
 
     row="$("${query[@]}" --limit 100 2>/dev/null)" || return 1
     if [[ -z "$row" ]]; then
-        row="$("${query[@]}" --event push --limit 1 2>/dev/null)" || return 1
+        for event in push schedule workflow_dispatch; do
+            candidate="$("${query[@]}" --event "$event" --limit 1 2>/dev/null)" || return 1
+            [[ -n "$candidate" ]] || continue
+            if [[ -z "$row" || "${candidate%%$'\t'*}" -gt "${row%%$'\t'*}" ]]; then
+                row="$candidate"
+            fi
+        done
     fi
     [[ -z "$row" ]] || printf '%s\n' "$row"
     return 0

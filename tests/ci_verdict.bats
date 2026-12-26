@@ -292,10 +292,36 @@ FORK_SHA="ffffffffffffffffffffffffffffffffffffffff"
     [[ "$output" == *"CI is red on origin/main: run 901 concluded failure"* ]]
 }
 
+@test "ci verdict: a page full of pull-request runs cannot hide a red scheduled run behind a green push" {
+    mk_ci_checkout
+    gh_stub_install
+    local runs="" i
+    for (( i = 1100; i > 1000; i-- )); do
+        runs+="$(ci_run "$i" pull_request success "$FORK_SHA"),"
+    done
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[${runs}$(ci_run 902 schedule failure "$REMOTE_HEAD_SHA"),$(ci_run 901 push success "$REMOTE_HEAD_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 902 concluded failure"* ]]
+}
+
 @test "ci verdict: a red scheduled run newer than a green push still refuses" {
     mk_ci_checkout
     gh_stub_install
     export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 902 schedule failure "$REMOTE_HEAD_SHA"),$(ci_run 901 push success "$REMOTE_HEAD_SHA")]"
+
+    run manifest_ship_ci_verdict_preflight
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"CI is red on origin/main: run 902 concluded failure"* ]]
+}
+
+# Looking at one run only would drop the pull request, fall back to push runs
+# and call the branch green.
+@test "ci verdict: a pull-request run does not hide a red scheduled run behind a green push" {
+    mk_ci_checkout
+    gh_stub_install
+    export MANIFEST_CLI_GH_STUB_RUN_LIST_JSON="[$(ci_run 903 pull_request success "$FORK_SHA"),$(ci_run 902 schedule failure "$REMOTE_HEAD_SHA"),$(ci_run 901 push success "$REMOTE_HEAD_SHA")]"
 
     run manifest_ship_ci_verdict_preflight
     [ "$status" -eq 1 ]
